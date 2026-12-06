@@ -130,19 +130,14 @@ export function datetimeLocalToIso(v) {
 
 // ── Release notes ─────────────────────────────────────────────────────────────
 
-// Renders a git-cliff release-notes body into the inline HTML the updater UIs
-// expect: "### group" → group header, "- item" → bullet. Other lines are dropped.
-export function formatReleaseNotes(body) {
-  if (!body) return ''
-  return body
-    .split('\n')
-    .map(line => {
-      if (line.startsWith('### ')) return `<span class="notes-group">${line.slice(4)}</span>`
-      if (line.startsWith('- '))   return `<span class="notes-item">• ${line.slice(2)}</span>`
-      return null
-    })
-    .filter(Boolean)
-    .join('')
+export function parseReleaseNotes(body) {
+  return (body ?? '').split('\n').map(line => line.trim()).filter(Boolean).map(line => {
+    const heading = line.match(/^#{1,6}\s+(.+)/)
+    if (heading) return { type: 'group', text: heading[1] }
+    const bullet = line.match(/^[-*+]\s+(.+)/)
+    if (bullet) return { type: 'item', text: `• ${bullet[1]}` }
+    return { type: 'text', text: line }
+  })
 }
 
 // ── Duplicate kind label ──────────────────────────────────────────────────────

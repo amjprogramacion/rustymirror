@@ -113,7 +113,7 @@
                   <div v-if="versionNotes.length" class="changelog-block">
                     <div v-for="v in versionNotes" :key="v.version" class="changelog-version">
                       <span class="changelog-version-title">v{{ v.version }}</span>
-                      <div class="changelog-version-notes" v-html="formatReleaseNotes(v.notes)" />
+                      <ReleaseNotes class="changelog-version-notes" :notes="v.notes" />
                     </div>
                   </div>
                 </section>
@@ -508,7 +508,8 @@ import { useOrganizerStore } from '../store/organizer'
 import { useCacheSize } from '../composables/useCacheSize'
 import { useUpdater } from '../composables/useUpdater'
 import { useSettings } from '../composables/useSettings'
-import { formatSize, formatReleaseNotes } from '../utils/formatters'
+import { formatSize } from '../utils/formatters'
+import ReleaseNotes from './ReleaseNotes.vue'
 
 defineProps({ modelValue: Boolean })
 defineEmits(['update:modelValue'])

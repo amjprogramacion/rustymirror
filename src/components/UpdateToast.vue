@@ -23,7 +23,7 @@
       <div v-if="versionNotes.length && updateStatus === 'available'" class="update-toast-notes">
         <div v-for="v in versionNotes" :key="v.version" class="update-toast-version">
           <span class="update-toast-version-title">v{{ v.version }}</span>
-          <div class="update-toast-version-notes" v-html="formatReleaseNotes(v.notes)" />
+          <ReleaseNotes class="update-toast-version-notes" :notes="v.notes" />
         </div>
       </div>
       <div v-if="updateStatus !== 'downloading'" class="update-toast-actions">
@@ -42,7 +42,7 @@
 
 <script setup>
 import { useUpdater } from '../composables/useUpdater'
-import { formatReleaseNotes } from '../utils/formatters'
+import ReleaseNotes from './ReleaseNotes.vue'
 
 const { showNotification, latestVersion, versionNotes, status: updateStatus, downloadProgress, installUpdate, restartApp } = useUpdater()
 </script>

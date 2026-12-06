@@ -3,7 +3,8 @@ import { check } from '@tauri-apps/plugin-updater'
 import { relaunch } from '@tauri-apps/plugin-process'
 import { useSettings } from './useSettings'
 
-const GITHUB_RELEASES_API = 'https://api.github.com/repos/amjprogramacion/rustymirror/releases?per_page=100'
+const GITHUB_REPO_API = 'https://api.github.com/repos/amjprogramacion/rustymirror'
+const RELEASE_TAG = /^v?\d+(?:\.\d+)+$/
 
 // ── Shared state ──────────────────────────────────────────────────────────────
 const { autoUpdate: autoCheck, notifyOnUpdate } = useSettings()
@@ -30,26 +31,50 @@ function compareVersions(a, b) {
   return 0
 }
 
-// Fetches release notes for every published release strictly newer than the
-// installed version up to and including the latest, newest-first. Falls back to
-// the single latest body if GitHub is unreachable or returns nothing usable.
-async function fetchIntermediateNotes(current, latest, latestBody) {
-  const fallback = [{ version: latest, notes: latestBody ?? '' }]
-  // Without a known installed version we can't bound the range — show only latest.
-  if (!current) return fallback
+async function fetchGitHub(path) {
+  const res = await fetch(`${GITHUB_REPO_API}/${path}`, { headers: { Accept: 'application/vnd.github+json' } })
+  if (!res.ok) throw new Error(`GitHub API ${res.status}`)
+  return res.json()
+}
+
+async function notesFromCommits(previousTag, tag) {
   try {
-    const res = await fetch(GITHUB_RELEASES_API, { headers: { Accept: 'application/vnd.github+json' } })
-    if (!res.ok) throw new Error(`GitHub API ${res.status}`)
-    const releases = await res.json()
-    const notes = releases
-      .filter(r => !r.draft && !r.prerelease)
-      .map(r => ({ version: String(r.tag_name).replace(/^v/, ''), notes: (r.body ?? '').trim() }))
-      .filter(r => compareVersions(r.version, current) > 0 && compareVersions(r.version, latest) <= 0)
+    const range = `${encodeURIComponent(previousTag)}...${encodeURIComponent(tag)}`
+    const { commits } = await fetchGitHub(`compare/${range}?per_page=100`)
+    return commits
+      .map(({ commit }) => commit.message.split('\n')[0].trim())
+      .filter(subject => subject && !/^(?:VERSION UP\b|Merge (?:branch|pull request|remote-tracking branch)\b)/i.test(subject))
+      .map(subject => `- ${subject.replace(/^[a-z]+(?:\([^)]*\))?!?:\s+/i, '')}`)
+      .join('\n')
+  } catch (e) {
+    console.warn(`[updater] could not get changes for ${tag}:`, e)
+    return ''
+  }
+}
+
+async function fetchIntermediateNotes(current, latest, latestBody) {
+  const latestRelease = { version: latest, tag: `v${latest}`, notes: (latestBody ?? '').trim() }
+  if (!RELEASE_TAG.test(current)) return [latestRelease]
+  try {
+    const releases = (await fetchGitHub('releases?per_page=100'))
+      .filter(r => !r.draft && !r.prerelease && RELEASE_TAG.test(r.tag_name))
+      .map(r => ({ version: r.tag_name.replace(/^v/, ''), tag: r.tag_name, notes: (r.body ?? '').trim() }))
+      .filter(r => compareVersions(r.version, latest) <= 0)
       .sort((a, b) => compareVersions(b.version, a.version))
-    return notes.length ? notes : fallback
+    if (!releases.length || compareVersions(releases[0].version, latest) < 0) {
+      releases.unshift(latestRelease)
+    } else {
+      releases[0].notes ||= latestRelease.notes
+    }
+
+    const included = releases.filter(r => compareVersions(r.version, current) > 0)
+    return await Promise.all(included.map(async ({ version, tag, notes }, index) => {
+      const previousTag = releases[index + 1]?.tag ?? `v${current.replace(/^v/, '')}`
+      return { version, notes: notes || await notesFromCommits(previousTag, tag) }
+    }))
   } catch (e) {
     console.warn('[updater] changelog fetch failed:', e)
-    return fallback
+    return [latestRelease]
   }
 }
 
