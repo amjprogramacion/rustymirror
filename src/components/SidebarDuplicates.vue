@@ -89,6 +89,11 @@
           </option>
         </select>
       </div>
+      <label class="show-reviewed" :class="{ 'show-reviewed--empty': !store.reviewedGroups.size }">
+        <input type="checkbox" :checked="store.showReviewed" :disabled="!store.reviewedGroups.size"
+               @change="store.setShowReviewed($event.target.checked)" />
+        Show reviewed ({{ store.reviewedGroups.size }})
+      </label>
     </section>
   </template>
 
@@ -169,6 +174,15 @@ function pickFolder() {
 </script>
 
 <style scoped>
+.show-reviewed {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--text-secondary);
+  font-size: var(--font-size-sm);
+  cursor: pointer;
+}
+.show-reviewed--empty { color: var(--text-muted); cursor: default; }
 /* ── Threshold slider ── */
 .threshold-header {
   display: flex;

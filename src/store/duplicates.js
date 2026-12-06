@@ -18,6 +18,7 @@ function normalizeGroups(groups) {
 }
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
+import { load } from '@tauri-apps/plugin-store'
 import { logger } from '../utils/logger'
 import { errorMessage } from '../utils/errors'
 import { fileName, fileExt } from '../utils/formatters'
@@ -26,6 +27,15 @@ import { useMetadataStore } from './metadata'
 import { useSettings } from '../composables/useSettings'
 import { useThumbnailStore } from './thumbnails'
 import { usePanelStore } from './panel'
+
+const reviewStore = () => load('duplicate-reviews.json', { autoSave: false })
+
+function reviewKey(group) {
+  // Group order and the copy marked original can change between scans.
+  const files = group.entries.map(({ path, sizeBytes, modified }) => [path, sizeBytes, modified])
+  files.sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0)
+  return JSON.stringify(files)
+}
 
 export const useDuplicatesStore = defineStore('duplicates', {
   state: () => ({
@@ -38,6 +48,11 @@ export const useDuplicatesStore = defineStore('duplicates', {
     scanStartTime: null,
     _etaSamples: [],
     groups: [],
+    reviewedGroupKeys: new Set(),
+    showReviewed: false,
+    savingReview: false,
+    reviewError: null,
+    reviewsLoaded: false,
     failedFiles: [],
     filter: 'all',
     extFilter: '',
@@ -142,10 +157,15 @@ export const useDuplicatesStore = defineStore('duplicates', {
       return arr
     },
 
-    // Stage 5 — entry order is already normalised when groups are stored,
-    // so this stage just passes _groupsSorted through unchanged.
-    filteredGroups() {
-      return this._groupsSorted
+    reviewedGroups(state) {
+      if (!state.reviewedGroupKeys.size) return new Set()
+      return new Set(state.groups.filter(group => state.reviewedGroupKeys.has(reviewKey(group))))
+    },
+
+    // Stage 5 — hide reviewed groups after applying the other filters.
+    filteredGroups(state) {
+      if (state.showReviewed || !this.reviewedGroups.size) return this._groupsSorted
+      return this._groupsSorted.filter(group => !this.reviewedGroups.has(group))
     },
 
     groupCounts(state) {
@@ -214,6 +234,58 @@ export const useDuplicatesStore = defineStore('duplicates', {
       this.folders = this.folders.filter(f => f !== path)
     },
 
+    async loadReviews() {
+      try {
+        const store = await reviewStore()
+        this.reviewedGroupKeys = new Set(await store.get('groups') ?? [])
+        if (!this.showReviewed) this.setShowReviewed(false)
+        this.reviewsLoaded = true
+        this.reviewError = null
+      } catch (e) {
+        this.reviewError = 'Could not load reviewed groups.'
+        logger.warn('Could not load reviewed groups:', errorMessage(e))
+      }
+    },
+
+    async setGroupReviewed(group, reviewed) {
+      if (this.savingReview) return
+      this.savingReview = true
+      this.reviewError = null
+      try {
+        if (!this.reviewsLoaded) await this.loadReviews()
+        if (!this.reviewsLoaded) return
+
+        const key = reviewKey(group)
+        if (this.reviewedGroupKeys.has(key) === reviewed) return
+        const keys = new Set(this.reviewedGroupKeys)
+        if (reviewed) keys.add(key)
+        else keys.delete(key)
+
+        const store = await reviewStore()
+        await store.set('groups', [...keys])
+        await store.save()
+        this.reviewedGroupKeys = keys
+        if (reviewed && this.reviewedGroups.has(group)) this.deselectGroup(group)
+        if (!this.reviewedGroups.size) this.showReviewed = false
+      } catch (e) {
+        this.reviewError = 'Could not save the review. Please try again.'
+        logger.warn('Could not save reviewed groups:', errorMessage(e))
+      } finally {
+        this.savingReview = false
+      }
+    },
+
+    setShowReviewed(show) {
+      this.showReviewed = show
+      if (!show && this.selected.size) {
+        for (const group of this.reviewedGroups) this.deselectGroup(group)
+      }
+    },
+
+    deselectGroup(group) {
+      for (const entry of group.entries) this.selected.delete(entry.path)
+    },
+
     toggleSelected(path) {
       if (this.selected.has(path)) this.selected.delete(path)
       else this.selected.add(path)
@@ -221,6 +293,7 @@ export const useDuplicatesStore = defineStore('duplicates', {
     selectCopies() {
       this.selected = new Set(
         this.groups
+          .filter(group => !this.reviewedGroups.has(group))
           .flatMap(g => g.entries)
           .filter(e => !e.isOriginal)
           .map(e => e.path)
@@ -244,6 +317,7 @@ export const useDuplicatesStore = defineStore('duplicates', {
       this.scanning = true
       this.scanDone = false
       this.groups = []
+      this.showReviewed = false
       this.failedFiles = []
       this.filter = 'all'
       this.extFilter = ''

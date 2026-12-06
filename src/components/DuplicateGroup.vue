@@ -7,6 +7,13 @@
               class="similarity-pct">{{ group.similarity }}%</span>
       </span>
       <span class="group-count">{{ group.entries.length }} images</span>
+      <span v-if="reviewed" class="group-count">✓ Reviewed</span>
+      <button
+        type="button"
+        class="btn-open group-review"
+        :disabled="store.savingReview"
+        @click="store.setGroupReviewed(group, !reviewed)"
+      >{{ reviewed ? 'Undo review' : 'Mark as reviewed' }}</button>
     </div>
 
     <div class="cards">
@@ -91,7 +98,10 @@ import { useThumbnailStore } from '../store/thumbnails'
 import { usePanelStore } from '../store/panel'
 import { fileExt, fileName, formatSize, formatDate, kindLabel } from '../utils/formatters'
 
-const props = defineProps({ group: { type: Object, required: true } })
+const props = defineProps({
+  group: { type: Object, required: true },
+  reviewed: Boolean,
+})
 const store  = useDuplicatesStore()
 const thumbs = useThumbnailStore()
 const panel  = usePanelStore()
@@ -240,6 +250,7 @@ async function openFolder(path) {
   font-weight: 400;
 }
 .group-count { font-size: var(--font-size-xs); color: var(--text-muted); }
+.group-review:disabled { opacity: 0.5; cursor: wait; }
 
 .cards {
   display: grid;

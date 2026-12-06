@@ -23,7 +23,7 @@
 
     <!-- Action bar -->
     <div class="action-bar">
-      <button class="btn btn-ghost" @click="store.selectCopies()">Select copies</button>
+      <button class="btn btn-ghost" title="Select copies in unreviewed groups" @click="store.selectCopies()">Select copies</button>
       <button
         class="btn btn-ghost"
         :class="{ active: store.multiSelect }"
@@ -36,7 +36,7 @@
       >Deselect all</button>
       <button
         class="btn btn-danger"
-        :disabled="store.selectedCount === 0"
+        :disabled="store.selectedCount === 0 || store.savingReview"
         @click="confirmDelete"
       >
         Delete selected
@@ -56,10 +56,15 @@
       <SearchInput v-model="store.searchQuery" />
     </div>
 
+    <p v-if="store.reviewError" class="review-error" role="alert">{{ store.reviewError }}</p>
+
     <!-- Groups -->
     <div id="groups-scroll" class="groups-scroll">
       <div v-if="store.filteredGroups.length === 0" class="no-results">
-        <template v-if="store.searchQuery">
+        <template v-if="!store.showReviewed && store.reviewedGroups.size === store.groups.length && store.groups.length">
+          All groups have been reviewed.
+        </template>
+        <template v-else-if="store.searchQuery">
           No groups match <em>"{{ store.searchQuery }}"</em>.
         </template>
         <template v-else>
@@ -70,6 +75,7 @@
         v-for="group in store.filteredGroups"
         :key="group.entries.map(e => e.path).join('|')"
         :group="group"
+        :reviewed="store.reviewedGroups.has(group)"
       />
     </div>
   </template>
@@ -422,6 +428,12 @@ async function doDelete() {
   color: var(--text-muted);
   text-align: center;
   margin-top: var(--space-6);
+}
+
+.review-error {
+  color: var(--color-danger);
+  padding: var(--space-2) var(--space-4);
+  font-size: var(--font-size-sm);
 }
 
 /* ── Overlay & dialog ── */
