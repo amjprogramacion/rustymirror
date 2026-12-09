@@ -4,7 +4,7 @@ import { listen } from '@tauri-apps/api/event'
 import { load } from '@tauri-apps/plugin-store'
 import { useSettings } from '../composables/useSettings'
 import { errorMessage } from '../utils/errors'
-import { fileName } from '../utils/formatters'
+import { fileName, metadataDate } from '../utils/formatters'
 import { useMetadataHistoryStore } from './metadataHistory'
 import { useThumbnailStore } from './thumbnails'
 
@@ -93,6 +93,7 @@ export const useMetadataStore = defineStore('metadata', {
     geocoding: false,
     geocodingManual: false,
     devicesManual: false,
+    filterWithoutDate: false,
     filterDateFrom: '',   // 'YYYY-MM-DD' or ''
     filterDateTo:   '',
     filterLocation: '',   // exact location name or '' = all
@@ -150,10 +151,12 @@ export const useMetadataStore = defineStore('metadata', {
         if (q) {
           if (!fileName(e.path).toLowerCase().includes(q)) return false
         }
-        // Date range (compare first 10 chars — "YYYY-MM-DD")
-        const dateStr = (e.dateTaken ?? e.modified ?? '').slice(0, 10)
-        if (from && dateStr < from) return false
-        if (to   && dateStr > to)   return false
+        if (state.filterWithoutDate) {
+          if (metadataDate(e)) return false
+        } else if (from || to) {
+          const day = metadataDate(e).slice(0, 10)
+          if (!day || (from && day < from) || (to && day > to)) return false
+        }
         // Location — "without location" means no geocoded name AND no GPS coords,
         // so a just-saved GPS edit drops out of the filter immediately (no rescan).
         if (loc === '__no_location__') {
@@ -179,9 +182,8 @@ export const useMetadataStore = defineStore('metadata', {
       list.sort((a, b) => {
         let va, vb
         if (state.sortBy === 'date') {
-          // Prefer EXIF date, fall back to file modified
-          va = a.dateTaken ?? a.modified ?? ''
-          vb = b.dateTaken ?? b.modified ?? ''
+          va = metadataDate(a)
+          vb = metadataDate(b)
           return va < vb ? -dir : va > vb ? dir : 0
         }
         if (state.sortBy === 'location') {
@@ -219,6 +221,15 @@ export const useMetadataStore = defineStore('metadata', {
   },
 
   actions: {
+    clearFilters() {
+      this.filterWithoutDate = false
+      this.filterDateFrom = ''
+      this.filterDateTo = ''
+      this.filterLocation = ''
+      this.filterCustomLocation = ''
+      this.filterDevice = ''
+    },
+
     addFolder(path) {
       if (!this.folders.includes(path)) this.folders.push(path)
     },
@@ -312,11 +323,7 @@ export const useMetadataStore = defineStore('metadata', {
       this.multiSelect = false
       this.networkFolders = new Set()
       this.locationNames = {}
-      this.filterDateFrom = ''
-      this.filterDateTo   = ''
-      this.filterLocation = ''
-      this.filterCustomLocation = ''
-      this.filterDevice   = ''
+      this.clearFilters()
       this.error = null
       this.failedFiles = []
       this.activeHistoryEntryId = null
@@ -393,11 +400,7 @@ export const useMetadataStore = defineStore('metadata', {
       this.multiSelect = false
       this.networkFolders = new Set()
       this.locationNames = {}
-      this.filterDateFrom = ''
-      this.filterDateTo   = ''
-      this.filterLocation = ''
-      this.filterCustomLocation = ''
-      this.filterDevice   = ''
+      this.clearFilters()
       this.error = null
       this.activeHistoryEntryId = entry.id
       this.scanDone = true

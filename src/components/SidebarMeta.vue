@@ -49,19 +49,31 @@
       <p class="section-label">
         Filter
         <button
-          v-if="meta.filterDateFrom || meta.filterDateTo || meta.filterLocation || meta.filterDevice"
+          v-if="meta.filterWithoutDate || meta.filterDateFrom || meta.filterDateTo || meta.filterLocation || meta.filterCustomLocation || meta.filterDevice"
           class="filter-clear-all"
-          @click="meta.filterDateFrom = ''; meta.filterDateTo = ''; meta.filterLocation = ''; meta.filterDevice = ''"
+          @click="meta.clearFilters()"
         >clear all</button>
       </p>
 
       <!-- Date range -->
       <div class="filter-labeled-row">
         <span class="filter-label">Date</span>
+        <label class="date-switch">
+          Without date
+          <input type="checkbox" role="switch" v-model="meta.filterWithoutDate" />
+        </label>
         <div class="filter-row">
-          <input type="date" class="filter-input" v-model="meta.filterDateFrom" title="From" placeholder="From" :style="{ color: meta.filterDateFrom ? 'inherit' : 'transparent' }" />
-          <input type="date" class="filter-input" v-model="meta.filterDateTo" title="To" placeholder="To" :style="{ color: meta.filterDateTo ? 'inherit' : 'transparent' }" />
-          <button v-if="meta.filterDateFrom || meta.filterDateTo" class="filter-clear-sq" @click="meta.filterDateFrom = ''; meta.filterDateTo = ''" title="Clear">
+          <input
+            type="date" class="filter-input" title="From" aria-label="From"
+            :disabled="meta.filterWithoutDate" :value="meta.filterWithoutDate ? '' : meta.filterDateFrom"
+            :class="{ empty: !meta.filterDateFrom }" @input="meta.filterDateFrom = $event.target.value"
+          />
+          <input
+            type="date" class="filter-input" title="To" aria-label="To"
+            :disabled="meta.filterWithoutDate" :value="meta.filterWithoutDate ? '' : meta.filterDateTo"
+            :class="{ empty: !meta.filterDateTo }" @input="meta.filterDateTo = $event.target.value"
+          />
+          <button v-if="!meta.filterWithoutDate && (meta.filterDateFrom || meta.filterDateTo)" class="filter-clear-sq" @click="meta.filterDateFrom = ''; meta.filterDateTo = ''" title="Clear">
             <ClearIcon />
           </button>
         </div>
@@ -201,6 +213,37 @@ function pickMetaFolder() {
 }
 
 /* ── Filter controls (metadata-only) ── */
+.date-switch {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: var(--font-size-sm);
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+.date-switch input {
+  appearance: none;
+  width: 32px;
+  height: 18px;
+  padding: 2px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-color);
+  border-radius: var(--border-radius-pill);
+  cursor: pointer;
+}
+.date-switch input::before {
+  content: '';
+  display: block;
+  width: 12px;
+  height: 12px;
+  background: var(--text-muted);
+  border-radius: 50%;
+  transition: transform var(--transition);
+}
+.date-switch input:checked { background: var(--color-accent); border-color: var(--color-accent); }
+.date-switch input:checked::before { transform: translateX(14px); background: #fff; }
+.date-switch input:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }
+
 .filter-clear-all {
   margin-left: auto;
   background: none;
@@ -239,6 +282,8 @@ function pickMetaFolder() {
   box-sizing: border-box;
 }
 .filter-input:focus { border-color: var(--color-accent); }
+.filter-input.empty, .filter-input:disabled { color: transparent; }
+.filter-input:disabled { opacity: 0.45; }
 .filter-input::-webkit-calendar-picker-indicator { filter: invert(0.6); cursor: pointer; }
 
 .filter-clear-sq {

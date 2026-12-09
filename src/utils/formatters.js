@@ -74,15 +74,27 @@ export function formatSize(b) {
 
 // ── Date formatting ───────────────────────────────────────────────────────────
 
+// The scanner uses this timestamp when it cannot read the file modification time.
+const UNKNOWN_FILE_DATE = '1970-01-01T00:00:00Z'
+const ISO_DATE_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/
+
+function isDisplayableDate(iso) {
+  return typeof iso === 'string' && iso !== UNKNOWN_FILE_DATE &&
+    !iso.startsWith('0000-') && ISO_DATE_TIME.test(iso)
+}
+
+export function metadataDate({ dateTaken, modified }) {
+  if (isDisplayableDate(dateTaken)) return dateTaken
+  return isDisplayableDate(modified) ? modified : ''
+}
+
 // ISO 8601 → "DD/MM/YYYY HH:MM:SS"
 // Always parsed directly from the string — never via Date — because dates
 // in this app (EXIF and filesystem alike) carry the local wall-clock time
 // regardless of any Z suffix, so timezone conversion must be skipped.
 export function formatDate(iso, fallback = '') {
-  if (!iso || iso.startsWith('1970')) return fallback
-  const m = iso.match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})/)
-  if (!m) return fallback
-  return `${m[3]}/${m[2]}/${m[1]} ${m[4]}:${m[5]}:${m[6]}`
+  if (!isDisplayableDate(iso)) return fallback
+  return `${iso.slice(8, 10)}/${iso.slice(5, 7)}/${iso.slice(0, 4)} ${iso.slice(11, 19)}`
 }
 
 // ISO 8601 → "DD/MM/YYYY HH:MM" (local time) — used for scan history timestamps

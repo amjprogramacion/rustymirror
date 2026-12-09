@@ -115,7 +115,7 @@
             <p class="meta-detail">
               {{ entry.width > 0 ? `${entry.width}x${entry.height}` : '--' }} · {{ formatSize(entry.sizeBytes) }}
             </p>
-            <p class="meta-detail">{{ formatDate(entry.dateTaken ?? entry.modified) }}</p>
+            <p class="meta-detail">{{ formatDate(metadataDate(entry)) }}</p>
             <div class="meta-actions">
               <div class="btn-group">
                 <button class="btn-open btn-explore" @click.stop="openFolder(entry.path)" title="Show in folder">Explore</button>
@@ -257,7 +257,7 @@ import { useMetadataStore } from '../store/metadata'
 import { usePanelStore } from '../store/panel'
 import { useThumbnailStore } from '../store/thumbnails'
 import { useSettings } from '../composables/useSettings'
-import { fileExt, fileName, formatSize, formatDate, computeMediaStats } from '../utils/formatters'
+import { fileExt, fileName, formatSize, formatDate, metadataDate, computeMediaStats } from '../utils/formatters'
 import { errorMessage } from '../utils/errors'
 import BatchEditPanel from './BatchEditPanel.vue'
 import SearchInput from './SearchInput.vue'
@@ -422,7 +422,7 @@ watch(selectedKey, () => {
 
 // Close the metadata panel on sort, filter, or new scan
 watch(() => [meta.sortBy, meta.sortDir], () => panel.closePanel())
-watch(() => [meta.filterDateFrom, meta.filterDateTo, meta.filterLocation, meta.filterCustomLocation, meta.filterDevice], () => panel.closePanel())
+watch(() => [meta.filterWithoutDate, meta.filterDateFrom, meta.filterDateTo, meta.filterLocation, meta.filterCustomLocation, meta.filterDevice], () => panel.closePanel())
 watch(() => meta.scanning, (scanning) => { if (scanning) panel.closePanel() })
 
 // When the filter/sort/search criteria change (or a new scan/history entry
@@ -433,7 +433,7 @@ watch(
   () => [
     meta.searchQuery,
     meta.sortBy, meta.sortDir,
-    meta.filterDateFrom, meta.filterDateTo,
+    meta.filterWithoutDate, meta.filterDateFrom, meta.filterDateTo,
     meta.filterLocation, meta.filterCustomLocation, meta.filterDevice,
     meta.activeHistoryEntryId,
   ],
