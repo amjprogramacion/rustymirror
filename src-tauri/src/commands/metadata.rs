@@ -1,18 +1,14 @@
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use rayon::prelude::*;
+use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::{Emitter, Manager, State};
 
-use super::{AppError, MetaScanResult, MetaScanState, evict_cache_for, to_pathbuf_vec, extract_tag_string, extract_tag_f64, extract_tag_u64};
-use crate::types::{AnalyzeProgress, FailedFile, MetaScanProgress};
+use super::{AppError, MetaScanResult, MetaScanState, evict_cache_for, to_pathbuf_vec, extract_tag_string, extract_tag_f64};
+use crate::types::{FailedFile, MetaScanProgress};
 
 /// Scans directories and returns all images with basic file metadata.
 /// Used by the metadata editor mode.
 ///
-/// Phase 1 — ExifTool daemon: one Perl process is started for the whole scan;
-/// chunks of 500 files are sent via stdin, eliminating per-chunk startup overhead.
-/// Phase 2 — HEIC parallel: HEIC/HEIF/AVIF entries are corrected in parallel
-/// via rayon, since heic_capture_info calls magick externally for each file.
+/// One ExifTool daemon reads tags from the original files in batches.
 #[tauri::command]
 pub async fn scan_for_metadata(
     paths: Vec<String>,
@@ -43,6 +39,7 @@ pub async fn scan_for_metadata(
             "-ImageHeight#",
             "-ExifImageWidth#",
             "-ExifImageHeight#",
+            "-QuickTime:Rotation#",
         ];
 
         // Start a single long-lived ExifTool daemon for the whole scan.
@@ -57,7 +54,6 @@ pub async fn scan_for_metadata(
         const CHUNK: usize = 50;
         let mut entries: Vec<crate::types::ImageEntry> = Vec::with_capacity(total);
         let mut failed_files: Vec<FailedFile> = Vec::new();
-        let mut heic_indices: Vec<usize> = Vec::new();
         let mut processed: usize = 0;
 
         // ── Phase 1: exiftool daemon queries + per-file entry building ────────
@@ -116,29 +112,15 @@ pub async fn scan_for_metadata(
                 let lookup_key = path_str.replace('\\', "/");
                 let obj = meta_map.get(&lookup_key);
 
-                let width = extract_tag_u64(obj, "ImageWidth")
-                    .or_else(|| extract_tag_u64(obj, "ExifImageWidth"))
-                    .unwrap_or(0) as u32;
-                let height = extract_tag_u64(obj, "ImageHeight")
-                    .or_else(|| extract_tag_u64(obj, "ExifImageHeight"))
-                    .unwrap_or(0) as u32;
-
-                let is_heic = p.extension()
-                    .and_then(|e| e.to_str())
-                    .map(|e| matches!(e.to_lowercase().as_str(), "heic" | "heif" | "avif"))
-                    .unwrap_or(false);
-
-                // For HEIC/HEIF/AVIF, defer dimension and date corrections to Phase 2
-                // (parallel heic_capture_info) which reads local-time DateTimeOriginal
-                // from the EXIF block instead of QuickTime UTC.
-                if is_heic {
-                    heic_indices.push(entries.len());
+                let (width, height, date_taken) = crate::metadata::capture_info(
+                    p, obj, resource_dir.as_deref(), Some(&stop),
+                );
+                if crate::scanner::walk::is_heic(p) && width == 0 && date_taken.is_none() {
+                    failed_files.push(FailedFile {
+                        path: path_str.clone(),
+                        kind: crate::types::FailedFileKind::CorruptedFile,
+                    });
                 }
-
-                let date_taken = extract_tag_string(obj, "DateTimeOriginal")
-                    .or_else(|| extract_tag_string(obj, "CreationDate"))
-                    .or_else(|| extract_tag_string(obj, "CreateDate"))
-                    .map(crate::metadata::exif_date_to_iso);
 
                 let make = extract_tag_string(obj, "Make");
                 let model = extract_tag_string(obj, "Model");
@@ -168,70 +150,6 @@ pub async fn scan_for_metadata(
         }
 
         drop(daemon); // sends -stay_open False, waits for exiftool to exit
-
-        if stop.load(Ordering::Relaxed) {
-            return Err(AppError::Scan { message: "scan stopped".into() });
-        }
-
-        // ── Phase 2: HEIC/HEIF/AVIF correction in parallel ───────────────────
-        // heic_capture_info calls magick externally per file — parallelising with
-        // rayon gives near-linear speedup on multi-core machines.
-        if !heic_indices.is_empty() {
-            let heic_total = heic_indices.len();
-            let heic_done = AtomicUsize::new(0);
-
-            // Emit the initial HEIC phase event before starting rayon so the
-            // frontend transitions straight from the scan bar to the analyze bar
-            // without going through the indeterminate fallback.
-            let _ = app_handle.emit("meta_analyze_progress", AnalyzeProgress {
-                analyzed: 0,
-                total: heic_total,
-                phase: "Correcting HEICs…".into(),
-            });
-
-            // Each HEIC maps to one outcome: Ok (corrected), Failed (magick could
-            // not read/convert it — surfaced to the user via failed_files), or
-            // Stopped (aborted, not a real failure).
-            enum HeicOutcome {
-                Ok(usize, u32, u32, Option<String>),
-                Failed(usize),
-                Stopped,
-            }
-
-            let outcomes: Vec<HeicOutcome> = heic_indices
-                .par_iter()
-                .map(|&idx| {
-                    if stop.load(Ordering::Relaxed) { return HeicOutcome::Stopped; }
-                    let path = std::path::Path::new(&entries[idx].path);
-                    let (w, h, date) = crate::heic::heic_capture_info(path, resource_dir.as_deref(), Some(&*stop));
-                    let done = heic_done.fetch_add(1, Ordering::Relaxed) + 1;
-                    let _ = app_handle.emit("meta_analyze_progress", AnalyzeProgress {
-                        analyzed: done,
-                        total: heic_total,
-                        phase: "Correcting HEICs…".into(),
-                    });
-                    // A (0,0,None) result after a stop is an abort, not a failure.
-                    if stop.load(Ordering::Relaxed) { return HeicOutcome::Stopped; }
-                    if w == 0 && date.is_none() { return HeicOutcome::Failed(idx); }
-                    HeicOutcome::Ok(idx, w, h, date)
-                })
-                .collect();
-
-            for outcome in outcomes {
-                match outcome {
-                    HeicOutcome::Ok(idx, w, h, date) => {
-                        let e = &mut entries[idx];
-                        if w > 0 { e.width = w; e.height = h; }
-                        e.date_taken = date;
-                    }
-                    HeicOutcome::Failed(idx) => failed_files.push(FailedFile {
-                        path: entries[idx].path.clone(),
-                        kind: crate::types::FailedFileKind::ConversionFailed,
-                    }),
-                    HeicOutcome::Stopped => {}
-                }
-            }
-        }
 
         if stop.load(Ordering::Relaxed) {
             return Err(AppError::Scan { message: "scan stopped".into() });

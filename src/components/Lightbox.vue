@@ -104,8 +104,8 @@ const entries = computed(() => store.lightbox?.entries ?? [])
 const index   = computed(() => store.lightbox?.index ?? 0)
 const current = computed(() => entries.value[index.value] ?? {})
 
-// Full-res HEIC cache: path -> base64 data URL  |  '__error__' on failure
-const heicFullCache = ref({})
+// Rust owns the versioned disk cache. Keep only the displayed image in memory.
+const heicImage = ref(null)
 const imgEl = ref(null)
 const badgeStyle = ref(null)
 
@@ -128,21 +128,22 @@ watch(current, () => { badgeStyle.value = null })
 const directSrc = computed(() => {
   const p = current.value?.path
   if (!p) return null
-  if (HEIC.has(fileExt(p))) return heicFullCache.value[p] ?? null
+  if (HEIC.has(fileExt(p))) return heicImage.value
   return convertFileSrc(p)
 })
 
 // Load full HEIC image when navigating to a HEIC entry
-watch(current, async (entry) => {
-  if (!entry?.path) return
-  if (!HEIC.has(fileExt(entry.path))) return
-  if (heicFullCache.value[entry.path]) return
+watch(() => current.value.path, async (path, _, onCleanup) => {
+  heicImage.value = null
+  if (!path || !HEIC.has(fileExt(path))) return
+  let active = true
+  onCleanup(() => { active = false })
   try {
-    const src = await invoke('get_full_image', { path: entry.path })
-    heicFullCache.value = { ...heicFullCache.value, [entry.path]: src }
+    const src = await invoke('get_full_image', { path })
+    if (active) heicImage.value = src
   } catch (e) {
-    console.error('[RustyMirror] get_full_image failed:', entry.path, e)
-    heicFullCache.value = { ...heicFullCache.value, [entry.path]: '__error__' }
+    console.error('[RustyMirror] get_full_image failed:', path, e)
+    if (active) heicImage.value = '__error__'
   }
 }, { immediate: true })
 

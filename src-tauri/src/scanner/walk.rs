@@ -21,7 +21,7 @@ fn is_video(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
-pub(super) fn is_heic(path: &Path) -> bool {
+pub(crate) fn is_heic(path: &Path) -> bool {
     path.extension().and_then(|e| e.to_str())
         .map(|e| MAGICK_EXTENSIONS.contains(&e.to_lowercase().as_str()))
         .unwrap_or(false)

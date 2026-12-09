@@ -8,7 +8,6 @@
     :subtitle="meta.geocoding ? `${meta.images.length.toLocaleString()} files found` : null"
     :progress="!meta.geocoding ? { scanned: meta.scanProgress.processed, total: meta.scanProgress.total } : undefined"
     :progress-percent="!meta.geocoding && meta.scanProgress.total > 0 ? Math.round((meta.scanProgress.processed / meta.scanProgress.total) * 100) : 0"
-    :analyze-progress="!meta.geocoding ? meta.heicProgress : undefined"
   />
 
   <!-- Empty state -->
@@ -81,25 +80,25 @@
         >
           <div class="thumb-wrap" :data-path="entry.path">
             <video
-              v-if="isVideoPath(entry.path) && directSrcCache[entry.path]"
-              :src="directSrcCache[entry.path]"
+              v-if="isVideoPath(entry.path) && thumbs.directSrcCache[entry.path]"
+              :src="thumbs.directSrcCache[entry.path]"
               class="thumb"
               preload="metadata"
               muted
             />
             <img
-              v-else-if="!isVideoPath(entry.path) && directSrcCache[entry.path]"
-              :src="directSrcCache[entry.path]"
+              v-else-if="!isVideoPath(entry.path) && thumbs.directSrcCache[entry.path]"
+              :src="thumbs.directSrcCache[entry.path]"
               class="thumb"
               draggable="false"
             />
             <img
-              v-else-if="!isVideoPath(entry.path) && thumbCache[entry.path] && thumbCache[entry.path] !== THUMB_ERROR"
-              :src="thumbCache[entry.path]"
+              v-else-if="!isVideoPath(entry.path) && thumbs.thumbCache[entry.path] && thumbs.thumbCache[entry.path] !== THUMB_ERROR"
+              :src="thumbs.thumbCache[entry.path]"
               class="thumb"
               draggable="false"
             />
-            <div v-else-if="!isVideoPath(entry.path) && thumbCache[entry.path] === THUMB_ERROR" class="thumb-placeholder">
+            <div v-else-if="!isVideoPath(entry.path) && thumbs.thumbCache[entry.path] === THUMB_ERROR" class="thumb-placeholder">
               <span class="thumb-ext">{{ fileExt(entry.path).toUpperCase() }}</span>
               <span class="thumb-no-preview">No preview</span>
             </div>
@@ -277,8 +276,6 @@ const gridEl    = ref(null)
 const THUMB_ERROR = '__error__'
 const VIDEO_EXTS  = new Set(['mp4', 'mov', 'avi', 'mpg', 'mpeg', 'mkv'])
 
-const thumbCache     = thumbs.thumbCache
-const directSrcCache = thumbs.directSrcCache
 
 function isVideoPath(path) {
   return VIDEO_EXTS.has(fileExt(path))
@@ -370,7 +367,7 @@ function measure() {
 watch(visibleImages, (list) => {
   for (const entry of list) {
     const path = entry.path
-    if (path in thumbCache || path in directSrcCache) continue
+    if (path in thumbs.thumbCache || path in thumbs.directSrcCache) continue
     if (isVideoPath(path)) thumbs.setDirectSrc(path, convertFileSrc(path))
     else                   thumbs.enqueueThumbnail(path)
   }

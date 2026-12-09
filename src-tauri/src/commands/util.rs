@@ -34,13 +34,6 @@ pub fn extract_tag_f64(obj: Option<&serde_json::Value>, key: &str) -> Option<f64
         .or_else(|| v.as_str().and_then(|s| s.split_whitespace().next()?.parse().ok()))
 }
 
-/// Extracts an unsigned integer value from a JSON EXIF tag, handling both numeric and string representations.
-pub fn extract_tag_u64(obj: Option<&serde_json::Value>, key: &str) -> Option<u64> {
-    let v = obj?.get(key)?;
-    v.as_u64()
-        .or_else(|| v.as_str().and_then(|s| s.split_whitespace().next()?.parse().ok()))
-}
-
 /// Selects the best available date by iterating the caller-supplied priority order.
 /// Returns (date, source) tuple where source identifies the date origin.
 pub fn select_date_by_priority(

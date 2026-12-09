@@ -52,6 +52,7 @@ const READ_TAGS: &[&str] = &[
     "-ExifImageWidth#",
     "-ExifImageHeight#",
     "-Orientation#",
+    "-QuickTime:Rotation#",
     "-ISO#",
     "-FileSize#",
     "-FileTypeExtension",
@@ -118,6 +119,34 @@ fn is_video_format(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
+/// Shared by the batch scan and the detail panel. A missing capture date is
+/// valid. Only consult the image header if the original dimensions are missing.
+pub(crate) fn capture_info(
+    path: &Path, tags: Option<&serde_json::Value>, resource_dir: Option<&Path>,
+    stop: Option<&std::sync::atomic::AtomicBool>,
+) -> (u32, u32, Option<String>) {
+    let tags = tags.unwrap_or(&serde_json::Value::Null);
+    let dimensions = |w, h| Some((
+        u32::try_from(tag_u64(tags, w)?).ok()?, u32::try_from(tag_u64(tags, h)?).ok()?
+    )).filter(|&(w, h)| w > 0 && h > 0);
+    let dims = dimensions("ImageWidth", "ImageHeight")
+        .or_else(|| dimensions("ExifImageWidth", "ExifImageHeight"));
+    let heic = crate::scanner::walk::is_heic(path);
+    let (w, h, header_date) = match dims {
+        // HEIF irot is expressed in quarter turns. ExifTool's spatial extent
+        // is the encoded raster, while the viewer displays the rotated image.
+        Some((w, h)) if heic && matches!(tag_u64(tags, "Rotation"), Some(1 | 3)) => (h, w, None),
+        Some((w, h)) => (w, h, None),
+        None if heic => crate::heic::heic_header(path, resource_dir, stop),
+        None => (0, 0, None),
+    };
+    let local_date = tag_str(tags, "DateTimeOriginal");
+    let date = if heic { local_date } else {
+        local_date.or_else(|| tag_str(tags, "CreationDate")).or_else(|| tag_str(tags, "CreateDate"))
+    };
+    (w, h, date.map(exif_date_to_iso).or(header_date))
+}
+
 // ── public API ────────────────────────────────────────────────────────────────
 
 /// Read all available EXIF/file metadata from `path` using ExifTool.
@@ -132,33 +161,7 @@ pub fn read_metadata(path: &Path, resource_dir: &Path) -> Result<ImageMetadata> 
         std::fs::metadata(path).map(|m| m.len()).unwrap_or(0)
     });
 
-    // Dimensions — ImageWidth/Height (File group, always present for any valid
-    // image) is tried first; ExifImageWidth/Height (EXIF PixelXDimension tag,
-    // optional) is a fallback for formats where the File group value can differ.
-    let mut width = tag_u64(&obj, "ImageWidth")
-        .or_else(|| tag_u64(&obj, "ExifImageWidth"))
-        .unwrap_or(0) as u32;
-    let mut height = tag_u64(&obj, "ImageHeight")
-        .or_else(|| tag_u64(&obj, "ExifImageHeight"))
-        .unwrap_or(0) as u32;
-
-    let is_heic_format = path.extension()
-        .and_then(|e| e.to_str())
-        .map(|e| matches!(e.to_lowercase().as_str(), "heic" | "heif" | "avif"))
-        .unwrap_or(false);
-
-    // For HEIC/HEIF/AVIF use the shared helper: converts to a small temp JPEG,
-    // reads original dimensions, and parses DateTimeOriginal from the embedded
-    // EXIF block (local wall-clock time, not QuickTime UTC).
-    let mut date_time_original = tag_str(&obj, "DateTimeOriginal")
-        .or_else(|| tag_str(&obj, "CreationDate"))
-        .or_else(|| tag_str(&obj, "CreateDate"))
-        .map(exif_date_to_iso);
-    if is_heic_format {
-        let (w, h, date) = crate::heic::heic_capture_info(path, Some(resource_dir), None);
-        if w > 0 { width = w; height = h; }
-        date_time_original = date;
-    }
+    let (width, height, date_time_original) = capture_info(path, Some(&obj), Some(resource_dir), None);
 
     let format = tag_str(&obj, "FileTypeExtension")
         .map(|s| s.to_uppercase())

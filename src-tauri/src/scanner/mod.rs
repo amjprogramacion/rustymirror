@@ -12,7 +12,7 @@ use anyhow::Result;
 use rayon::prelude::*;
 
 use crate::cache::CachedFile;
-use crate::heic::{cleanup_temp, heic_to_temp_jpeg};
+use crate::heic::{heic_header, jpeg_bytes, JpegSize};
 use crate::types::{AnalyzeProgress, DuplicateGroup, FailedFile, FailedFileKind, ImageEntry, RetentionRule, SimilarityKind};
 
 use self::bktree::BkTree;
@@ -33,6 +33,7 @@ pub fn find_duplicates<F1, F2>(
     directories: Vec<PathBuf>,
     prefetched_paths: Option<Vec<PathBuf>>,
     resource_dir: Option<PathBuf>,
+    image_cache_dir: Option<PathBuf>,
     stop: Arc<AtomicBool>,
     phash_threshold: u32,
     cache: Option<std::sync::Arc<crate::cache::Cache>>,
@@ -333,8 +334,7 @@ where
 
     let heic_need_convert: Vec<usize> = ungrouped_heic_indices.iter().cloned()
         .filter(|&i| records[i].ph.is_none()).collect();
-    // Grouped HEICs (exact duplicates) whose dimensions are 0 — include them
-    // in the same batch conversion to avoid spawning magick identify per file later.
+    // Exact duplicates only need a header lookup when dimensions are missing.
     let heic_need_dims_only: Vec<usize> = all_heic_indices.iter().cloned()
         .filter(|&i| grouped[i] && records[i].entry.width == 0).collect();
     let heic_count = heic_need_convert.len();
@@ -347,7 +347,7 @@ where
     analyze_cb(AnalyzeProgress { analyzed: 0, total: 0,
         phase: "Preparing images for conversion…".into() });
 
-    // ── Phase 3a+3b: convert → hash → cache → cleanup per file ───────────────
+    // ── Phase 3a+3b: load preview → hash → cache per file ────────────────────
     // Each file is written to cache immediately after hashing so that stopping
     // mid-scan doesn't require re-conversion on the next run.
     let phase3_counter = std::sync::atomic::AtomicUsize::new(0);
@@ -356,20 +356,22 @@ where
         .filter_map(|&i| {
             if stop.load(AOrdering::Relaxed) { return None; }
             let path = PathBuf::from(&records[i].entry.path);
-            let (tmp, w, h) = heic_to_temp_jpeg(&path, resource_dir.as_deref(), Some(512), None)?;
+            let preview = jpeg_bytes(&path, resource_dir.as_deref(), image_cache_dir.as_deref(), JpegSize::Preview, Some(&stop)).ok()?;
+            let entry = &records[i].entry;
+            let (w, h, header_date) = if entry.width > 0 && entry.height > 0 { (entry.width, entry.height, None) }
+                else { heic_header(&path, resource_dir.as_deref(), Some(&stop)) };
             let done = phase3_counter.fetch_add(1, AOrdering::Relaxed) + 1;
             analyze_cb(AnalyzeProgress { analyzed: done, total: heic_count.max(1),
                 phase: "Converting images…".into() });
-            let tmp_bytes = std::fs::read(&tmp).ok();
-            cleanup_temp(&tmp);
-            let tmp_bytes = tmp_bytes?;
-            let ph = crate::hasher::perceptual_hash_from_bytes(&tmp_bytes, fast_mode).ok()?;
-            let modified = parse_exif_date(&tmp_bytes)
+            let ph = crate::hasher::perceptual_hash_from_bytes(&preview, fast_mode).ok()?;
+            let modified = parse_exif_date(&preview).or(header_date)
                 .unwrap_or_else(|| records[i].entry.modified.clone());
             if let Some(ref c) = cache {
                 let r = &records[i];
                 let (phash, fast_phash) = CachedFile::phash_pair_for_mode(
-                    fast_mode, Some(phash_to_hex(&ph)), None);
+                    fast_mode, Some(phash_to_hex(&ph)),
+                    bulk_cache.get(&cache_key(&r.entry.path)).filter(|old| old.data.blake3 == r.ex_hash)
+                        .and_then(|old| old.data.phash_hex_for_mode(!fast_mode).map(str::to_owned)));
                 let _ = c.put_batch(&[(cache_key(&r.entry.path), r.mtime_key.clone(), CachedFile {
                     blake3:      r.ex_hash.clone(),
                     size_bytes:  r.entry.size_bytes,
@@ -400,14 +402,14 @@ where
 
     tracing::debug!("phase 3: {} HEIC converted+hashed in {:.1}s", heic_extra.len(), t3.elapsed().as_secs_f32());
 
-    // Convert dims-only HEICs (exact duplicates with no cached dimensions).
+    // Read original dimensions for exact duplicates without rendering pixels.
     // Cache dimensions immediately per file.
     let dims_only_map: HashMap<usize, (u32, u32)> = heic_need_dims_only
         .par_iter()
         .filter_map(|&i| {
             let path = PathBuf::from(&records[i].entry.path);
-            let (tmp, w, h) = heic_to_temp_jpeg(&path, resource_dir.as_deref(), Some(512), None)?;
-            cleanup_temp(&tmp);
+            if stop.load(AOrdering::Relaxed) { return None; }
+            let (w, h, _) = heic_header(&path, resource_dir.as_deref(), Some(&stop));
             if w == 0 { return None; }
             if let Some(ref c) = cache {
                 let r = &records[i];

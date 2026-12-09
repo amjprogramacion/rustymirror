@@ -42,24 +42,17 @@ pub fn get_thumb_cache_size(app: tauri::AppHandle) -> u64 {
         Some(d) => d,
         None    => return 0,
     };
-    std::fs::read_dir(&dir).ok()
-        .map(|entries| entries
-            .filter_map(|e| e.ok())
-            .filter_map(|e| e.metadata().ok())
-            .map(|m| m.len())
-            .sum())
-        .unwrap_or(0)
+    walkdir::WalkDir::new(dir).into_iter().filter_map(Result::ok)
+        .filter(|entry| entry.file_type().is_file())
+        .filter_map(|entry| entry.metadata().ok()).map(|m| m.len()).sum()
 }
 
 /// Deletes all cached thumbnails.
 #[tauri::command]
-pub fn clear_thumb_cache(app: tauri::AppHandle) -> Result<(), AppError> {
+pub async fn clear_thumb_cache(app: tauri::AppHandle) -> Result<(), AppError> {
     let dir = cache_data_dir(&app)?.join("thumb_cache");
-    if dir.exists() {
-        std::fs::remove_dir_all(&dir)
-            .map_err(|e| AppError::Io { message: e.to_string() })?;
-        tracing::debug!(path = %dir.display(), "thumb cache cleared");
-    }
+    tokio::task::spawn_blocking(move || crate::heic::clear(&dir)).await?
+        .map_err(|e| AppError::Io { message: e.to_string() })?;
     Ok(())
 }
 

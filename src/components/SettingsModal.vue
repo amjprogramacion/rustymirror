@@ -215,7 +215,7 @@
                   </div>
                   <div class="settings-row">
                     <span class="settings-row-label">
-                      Thumbnail cache
+                      Image cache
                       <span class="cache-hint" v-if="thumbCacheSize > 0">{{ formatSize(thumbCacheSize) }}</span>
                     </span>
                     <button
@@ -475,7 +475,7 @@
                   </div>
                   <div class="settings-row">
                     <span class="settings-row-label">
-                      Thumbnail cache
+                      Image cache
                       <span class="cache-hint" v-if="thumbCacheSize > 0">{{ formatSize(thumbCacheSize) }}</span>
                     </span>
                     <button

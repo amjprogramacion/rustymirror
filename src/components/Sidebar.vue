@@ -71,9 +71,9 @@
         :class="{ 'btn-cache--active': thumbCacheSize > 0 }"
         @click="clearThumbCache"
         :disabled="thumbCacheSize === 0"
-        :title="`Thumbnail cache: ${formatSize(thumbCacheSize)}`"
+        :title="`Image cache: ${formatSize(thumbCacheSize)}`"
       >
-        Clear thumbnail cache
+        Clear image cache
         <span class="cache-size" v-if="thumbCacheSize > 0">{{ formatSize(thumbCacheSize) }}</span>
       </button>
       <button

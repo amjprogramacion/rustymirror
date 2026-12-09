@@ -1,4 +1,7 @@
 use tauri::Manager;
+use crate::heic::{jpeg_bytes, JpegSize};
+use crate::scanner::walk::is_heic;
+use std::path::Path;
 use super::{AppError, cache_data_dir, to_base64_data_uri};
 
 /// Cache key for a thumbnail: hashes `{prefix}:{path_lower}:{size}:{mtime_secs}`.
@@ -7,6 +10,11 @@ use super::{AppError, cache_data_dir, to_base64_data_uri};
 fn thumb_meta_key(prefix: &str, path: &str, meta: &std::fs::Metadata) -> String {
     use std::time::UNIX_EPOCH;
     let size  = meta.len();
+    if prefix == "heic-v2" {
+        let stamp = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok());
+        let raw = format!("{prefix}:{path}:{size}:{stamp:?}");
+        return format!("{prefix}_{}.jpg", blake3::hash(raw.as_bytes()).to_hex());
+    }
     let mtime = meta.modified().ok()
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
         .map(|d| d.as_secs())
@@ -25,7 +33,8 @@ pub fn evict_thumbnails_for(app: &tauri::AppHandle, paths: &[String]) {
     let Some(dir) = cache_data_dir(app).ok().map(|d| d.join("thumb_cache")) else { return };
     for path in paths {
         let Ok(meta) = std::fs::metadata(path) else { continue };
-        for prefix in ["heic", "jpg"] {
+        if is_heic(Path::new(path)) { crate::heic::evict(&dir, Path::new(path)); }
+        for prefix in ["heic-v2", "heic", "jpg"] {
             let _ = std::fs::remove_file(dir.join(thumb_meta_key(prefix, path, &meta)));
         }
     }
@@ -36,161 +45,93 @@ pub async fn get_thumbnail(path: String, app: tauri::AppHandle) -> Result<String
     let resource_dir    = app.path().resource_dir().ok();
     let thumb_cache_dir = cache_data_dir(&app).ok().map(|d| d.join("thumb_cache"));
 
-    tokio::task::spawn_blocking(move || -> Result<String, AppError> {
-        use image::imageops::FilterType;
-        use std::io::{Cursor, Seek, SeekFrom};
+    tokio::task::spawn_blocking(move || {
+        thumbnail_for_path(Path::new(&path), resource_dir.as_deref(), thumb_cache_dir.as_deref())
+    }).await?
+}
 
-        let thumb_err = |msg: String| AppError::Thumbnail { message: msg };
+pub(crate) fn thumbnail_for_path(path: &Path, resource_dir: Option<&Path>, cache_dir: Option<&Path>) -> Result<String, AppError> {
+    use image::imageops::FilterType;
+    use std::io::{Cursor, Write};
 
-        let lower   = path.to_lowercase();
-        let is_heic = lower.ends_with(".heic") || lower.ends_with(".heif") || lower.ends_with(".avif");
-
-        if is_heic {
-            // Stat only — no full file read until we know it's a cache miss.
-            let meta = std::fs::metadata(&path).map_err(|e| thumb_err(e.to_string()))?;
-            let cache_path = thumb_cache_dir.as_ref().map(|dir| {
-                dir.join(thumb_meta_key("heic", &path, &meta))
-            });
-
-            if let Some(ref cp) = cache_path {
-                if cp.exists() {
-                    if let Ok(cached) = std::fs::read(cp) {
-                        tracing::debug!("thumb HIT (heic): {}", path);
-                        return Ok(to_base64_data_uri(&cached, "image/jpeg"));
-                    }
-                }
-            }
-
-            tracing::debug!("thumb MISS (heic): {}", path);
-
-            let (tmp, _, _) = crate::heic::heic_to_temp_jpeg(
-                std::path::Path::new(&path),
-                resource_dir.as_deref(),
-                None, // full resolution for thumbnail/viewer
-                None, // no stop flag for on-demand thumbnail conversion
-            ).ok_or_else(|| thumb_err("HEIC converter not available".to_string()))?;
-
-            let jpeg_bytes = std::fs::read(&tmp).map_err(|e| thumb_err(e.to_string()))?;
-            let _ = std::fs::remove_file(&tmp);
-
-            let img = image::load_from_memory(&jpeg_bytes).map_err(|e| thumb_err(e.to_string()))?;
-            // Normalise to 8-bit RGB — mirrors the PNG fix; prevents JPEG encoder
-            // failures when magick/sips produces output with an unusual bit depth
-            // or colour space (e.g. HDR/wide-gamut HEICs from iPhone Pro models).
-            let img   = image::DynamicImage::ImageRgb8(img.into_rgb8());
-            let thumb = img.resize(180, 180, FilterType::Nearest);
-            let mut buf = Cursor::new(Vec::<u8>::new());
-            thumb.write_to(&mut buf, image::ImageFormat::Jpeg).map_err(|e| thumb_err(e.to_string()))?;
-            buf.seek(SeekFrom::Start(0)).map_err(|e| thumb_err(e.to_string()))?;
-            let thumb_bytes = buf.into_inner();
-
-            if let Some(ref cp) = cache_path {
-                if let Some(parent) = cp.parent() {
-                    let _ = std::fs::create_dir_all(parent);
-                }
-                let _ = std::fs::write(cp, &thumb_bytes);
-                tracing::debug!("thumb SAVE (heic): {}", path);
-            }
-
-            return Ok(to_base64_data_uri(&thumb_bytes, "image/jpeg"));
-        }
-
-        // Non-HEIC: handles local PNGs (WebView2 struggles with some variants)
-        // and network paths (which cannot use convertFileSrc).
-
-        // Stat only — no full file read until we know it's a cache miss.
-        let meta = std::fs::metadata(&path).map_err(|e| thumb_err(e.to_string()))?;
-        let cache_path = thumb_cache_dir.as_ref().map(|dir| {
-            dir.join(thumb_meta_key("jpg", &path, &meta))
-        });
-
-        if let Some(ref cp) = cache_path {
-            if cp.exists() {
-                if let Ok(cached) = std::fs::read(cp) {
-                    tracing::debug!("thumb HIT (jpg/net): {}", path);
-                    return Ok(to_base64_data_uri(&cached, "image/jpeg"));
-                }
+    let thumb_err = |message: String| AppError::Thumbnail { message };
+    let heic = is_heic(path);
+    let meta = std::fs::metadata(path).map_err(|e| thumb_err(e.to_string()))?;
+    let prefix = if heic { "heic-v2" } else { "jpg" };
+    let cached = cache_dir.map(|dir| dir.join(thumb_meta_key(prefix, &path.to_string_lossy(), &meta)));
+    let read_thumb = |cp: &Path| std::fs::read(cp).ok()
+        .filter(|b| b.starts_with(&[0xff, 0xd8]) && b.ends_with(&[0xff, 0xd9]));
+    if let Some(bytes) = cached.as_deref().and_then(read_thumb) {
+        return Ok(to_base64_data_uri(&bytes, "image/jpeg"));
+    }
+    // Existing HEIC thumbnails are still usable until their source changes.
+    if let Some(dir) = cache_dir.filter(|_| heic) {
+        let legacy = dir.join(thumb_meta_key("heic", &path.to_string_lossy(), &meta));
+        let current = std::fs::metadata(&legacy).ok().and_then(|m| m.modified().ok())
+            .zip(meta.modified().ok()).is_some_and(|(thumb, source)| thumb >= source);
+        if current {
+            if let Some(bytes) = read_thumb(&legacy) {
+                return Ok(to_base64_data_uri(&bytes, "image/jpeg"));
             }
         }
+    }
 
-        tracing::debug!("thumb MISS (jpg/net): {}", path);
+    let bytes = if heic {
+        jpeg_bytes(path, resource_dir, cache_dir, JpegSize::Preview, None)
+            .map_err(|e| thumb_err(e.to_string()))?
+    } else {
+        std::fs::read(path).map_err(|e| thumb_err(e.to_string()))?
+    };
+    let img = match image::load_from_memory(&bytes) {
+        Ok(img) if heic => img,
+        Ok(img) => apply_exif_orientation(&bytes, img),
+        Err(e) if heic => return Err(thumb_err(e.to_string())),
+        Err(e) => {
+            tracing::warn!(error = %e, path = %path.display(), "thumb decode failed, returning raw");
+            let ext = path.extension().unwrap_or_default().to_string_lossy().to_lowercase();
+            let mime = match ext.as_str() {
+                "png" => "image/png", "gif" => "image/gif", "webp" => "image/webp",
+                "bmp" => "image/bmp", "tiff" | "tif" => "image/tiff", _ => "image/jpeg",
+            };
+            return Ok(to_base64_data_uri(&bytes, mime));
+        }
+    };
+    let thumb = image::DynamicImage::ImageRgb8(img.into_rgb8()).resize(180, 180, FilterType::Nearest);
+    let mut buffer = Cursor::new(Vec::new());
+    thumb.write_to(&mut buffer, image::ImageFormat::Jpeg).map_err(|e| thumb_err(e.to_string()))?;
+    let bytes = buffer.into_inner();
 
-        let bytes = std::fs::read(&path).map_err(|e| thumb_err(e.to_string()))?;
-
-        let img = match image::load_from_memory(&bytes) {
-            Ok(img) => img,
-            Err(e) => {
-                // The image crate failed to decode the file (unusual PNG variant,
-                // unsupported bit depth, etc.). Return the raw bytes as a data URI
-                // so the browser can still try to render it natively.
-                tracing::warn!(error = %e, path = %path, "thumb decode failed, returning raw");
-                let ext = std::path::Path::new(&path)
-                    .extension()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("")
-                    .to_lowercase();
-                let mime = match ext.as_str() {
-                    "png"        => "image/png",
-                    "gif"        => "image/gif",
-                    "webp"       => "image/webp",
-                    "bmp"        => "image/bmp",
-                    "tiff"|"tif" => "image/tiff",
-                    _            => "image/jpeg",
-                };
-                return Ok(to_base64_data_uri(&bytes, mime));
-            }
+    if let (Some(dir), Some(cp)) = (cache_dir, cached) {
+        let save = || -> std::io::Result<()> {
+            std::fs::create_dir_all(dir)?;
+            let mut temp = tempfile::NamedTempFile::new_in(dir)?;
+            temp.write_all(&bytes)?;
+            temp.persist(cp)?;
+            Ok(())
         };
-        let img   = apply_exif_orientation(&bytes, img);
-        // Normalise to 8-bit RGB before resize: JPEG does not support 16-bit colour
-        // depth, so 48-bit (16bpc) PNGs would cause write_to to fail otherwise.
-        let img   = image::DynamicImage::ImageRgb8(img.into_rgb8());
-        let thumb = img.resize(180, 180, FilterType::Nearest);
-        let mut buf = Cursor::new(Vec::<u8>::new());
-        thumb.write_to(&mut buf, image::ImageFormat::Jpeg).map_err(|e| thumb_err(e.to_string()))?;
-        buf.seek(SeekFrom::Start(0)).map_err(|e| thumb_err(e.to_string()))?;
-        let thumb_bytes = buf.into_inner();
-
-        if let Some(ref cp) = cache_path {
-            if let Some(parent) = cp.parent() {
-                let _ = std::fs::create_dir_all(parent);
-            }
-            let _ = std::fs::write(cp, &thumb_bytes);
-            tracing::debug!("thumb SAVE (jpg/net): {}", path);
-        }
-
-        Ok(to_base64_data_uri(&thumb_bytes, "image/jpeg"))
-    })
-    .await?
+        if let Err(e) = save() { tracing::debug!(%e, "could not cache thumbnail"); }
+    }
+    Ok(to_base64_data_uri(&bytes, "image/jpeg"))
 }
 
 #[tauri::command]
 pub async fn get_full_image(path: String, app: tauri::AppHandle) -> Result<String, AppError> {
     let resource_dir = app.path().resource_dir().ok();
+    let cache_dir = cache_data_dir(&app).ok().map(|d| d.join("thumb_cache"));
 
     tokio::task::spawn_blocking(move || -> Result<String, AppError> {
         use std::io::{Cursor, Seek, SeekFrom};
 
         let thumb_err = |msg: String| AppError::Thumbnail { message: msg };
 
-        let lower   = path.to_lowercase();
-        let is_heic = lower.ends_with(".heic") || lower.ends_with(".heif") || lower.ends_with(".avif");
-
-        let bytes = if is_heic {
-            let (tmp, _, _) = crate::heic::heic_to_temp_jpeg(
-                std::path::Path::new(&path),
-                resource_dir.as_deref(),
-                None, // full resolution for thumbnail/viewer
-                None, // no stop flag for on-demand thumbnail conversion
-            ).ok_or_else(|| thumb_err("HEIC converter not available".to_string()))?;
-            let b = std::fs::read(&tmp).map_err(|e| thumb_err(e.to_string()))?;
-            let _ = std::fs::remove_file(&tmp);
-            b
-        } else {
-            std::fs::read(&path).map_err(|e| thumb_err(e.to_string()))?
-        };
-
+        if is_heic(Path::new(&path)) {
+            let bytes = jpeg_bytes(Path::new(&path), resource_dir.as_deref(), cache_dir.as_deref(), JpegSize::Full, None)
+                .map_err(|e| thumb_err(e.to_string()))?;
+            return Ok(to_base64_data_uri(&bytes, "image/jpeg"));
+        }
+        let bytes = std::fs::read(&path).map_err(|e| thumb_err(e.to_string()))?;
         let img = image::load_from_memory(&bytes).map_err(|e| thumb_err(e.to_string()))?;
-        let img = if !is_heic { apply_exif_orientation(&bytes, img) } else { img };
+        let img = apply_exif_orientation(&bytes, img);
         // Normalise to 8-bit RGB — prevents JPEG encoder failures on HDR/wide-gamut
         // or CMYK output from ImageMagick (mirrors the same fix in get_thumbnail).
         let img = image::DynamicImage::ImageRgb8(img.into_rgb8());

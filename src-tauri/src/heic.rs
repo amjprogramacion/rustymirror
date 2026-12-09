@@ -1,5 +1,7 @@
 //! HEIC support: metadata extraction and JPEG conversion via magick.
 
+mod cache;
+pub(crate) use cache::{clear, evict, JpegSize};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -140,147 +142,105 @@ fn output_with_timeout(
     if status.success() { Some(out) } else { None }
 }
 
-// ── Metadata extraction (no full decode) ─────────────────────────────────────
-
-/// Extract dimensions from HEIC using `magick identify` — much faster than
-/// full conversion because it only reads the file header.
-#[allow(dead_code)]
-pub fn heic_dimensions(path: &Path, resource_dir: Option<&Path>, stop: Option<&AtomicBool>) -> (u32, u32) {
-    let cmd = match magick_path(resource_dir) {
-        Some(c) => c,
-        None    => return (0, 0),
-    };
-
-    // `magick identify -format "%wx%h" file.heic` prints e.g. "4032x3024"
-    #[cfg(target_os = "windows")]
-    let command = {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x08000000;
+/// Read the primary image dimensions without exporting a JPEG.
+pub fn heic_header(path: &Path, resource_dir: Option<&Path>, stop: Option<&AtomicBool>) -> (u32, u32, Option<String>) {
+    let Some(cmd) = magick_path(resource_dir) else { return (0, 0, None) };
+    #[cfg(target_os = "macos")]
+    {
         let mut c = std::process::Command::new(cmd);
-        c.args(["identify", "-format", "%wx%h", path.to_str().unwrap_or("")])
-            .creation_flags(CREATE_NO_WINDOW);
-        c
-    };
-
-    #[cfg(not(target_os = "windows"))]
-    let command = {
-        let mut c = std::process::Command::new(cmd);
-        c.args(["identify", "-format", "%wx%h", path.to_str().unwrap_or("")]);
-        c
-    };
-
-    match output_with_timeout(command, IDENTIFY_TIMEOUT, stop) {
-        Some(s) => {
-            let s = s.trim();
-            if let Some((w, h)) = s.split_once('x') {
-                let w = w.parse::<u32>().unwrap_or(0);
-                let h = h.parse::<u32>().unwrap_or(0);
-                return (w, h);
-            }
-            (0, 0)
+        c.args(["-g", "pixelWidth", "-g", "pixelHeight"]).arg(path);
+        let out = output_with_timeout(c, IDENTIFY_TIMEOUT, stop).unwrap_or_default();
+        let value = |field: &str| out.lines().filter_map(|line| line.trim().strip_prefix(field))
+            .find_map(|v| v.trim().parse().ok()).unwrap_or(0);
+        (value("pixelWidth:"), value("pixelHeight:"), None)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let mut c = if cmd == Path::new("convert") {
+            std::process::Command::new("identify")
+        } else {
+            let mut c = std::process::Command::new(cmd);
+            c.arg("identify");
+            c
+        };
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            c.creation_flags(0x08000000);
         }
-        None => (0, 0),
+        c.args(["-ping", "-format", "%wx%h|%[EXIF:DateTimeOriginal]"]).arg(primary_image(path));
+        let out = output_with_timeout(c, IDENTIFY_TIMEOUT, stop).unwrap_or_default();
+        let (size, date) = out.trim().split_once('|').unwrap_or_default();
+        let (w, h) = size.split_once('x').and_then(|(w,h)| Some((w.parse().ok()?, h.parse().ok()?)))
+            .unwrap_or_default();
+        let date = (!date.is_empty()).then(|| crate::metadata::exif_date_to_iso(date.to_owned()));
+        (w, h, date)
     }
 }
 
-// ── Full conversion (only for pHash) ─────────────────────────────────────────
-
-/// Converts a HEIC file to a temporary JPEG.
-/// `max_dim`: if Some(n), resize so neither dimension exceeds n pixels (for
-/// scanner use — pHash only needs a small image; saves ~50× disk I/O vs full-res).
-/// Pass None for thumbnail/viewer conversions that need full resolution.
-/// Returns (temp_path, width, height) or None if conversion fails.
-pub fn heic_to_temp_jpeg(
-    heic_path: &Path,
-    resource_dir: Option<&Path>,
-    max_dim: Option<u32>,
-    stop: Option<&AtomicBool>,
-) -> Option<(PathBuf, u32, u32)> {
-    let stem = heic_path.file_stem()
-        .map(|s| s.to_string_lossy().to_string())
-        .unwrap_or_else(|| "heic_tmp".to_string());
-    let tmp = std::env::temp_dir().join(format!("rustymirror_{}.jpg", stem));
-
-    // Capture original dimensions before any resize so callers always get the
-    // source resolution, not the downscaled temp-file resolution.
-    let (w, h) = heic_dimensions(heic_path, resource_dir, stop);
-
-    convert_one(heic_path, &tmp, resource_dir, max_dim, stop).ok()?;
-    if !tmp.exists() { return None; }
-
-    Some((tmp, w, h))
+#[cfg(not(target_os = "macos"))]
+fn primary_image(path: &Path) -> std::ffi::OsString {
+    let mut name = path.as_os_str().to_owned();
+    name.push("[0]");
+    name
 }
 
 const CONVERT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
-fn convert_one(input: &Path, output: &Path, resource_dir: Option<&Path>, max_dim: Option<u32>, stop: Option<&AtomicBool>) -> Result<()> {
-    let cmd = magick_path(resource_dir).context("no HEIC converter")?;
+pub(crate) fn jpeg_bytes(
+    path: &Path, resource_dir: Option<&Path>, cache_dir: Option<&Path>,
+    size: JpegSize, stop: Option<&AtomicBool>,
+) -> Result<Vec<u8>> {
+    cache::load_or_convert(path, cache_dir, size, |preview, full| {
+        anyhow::ensure!(!stop_requested(stop), "HEIC conversion aborted");
+        let cmd = magick_path(resource_dir).context("no HEIC converter")?;
+        convert_jpegs(cmd, path, preview, full, stop)?;
+        if let Some(full) = full {
+            // Preserve the viewer's 8-bit RGB output and orientation. Do the
+            // normalization once before publication, including for HDR sources.
+            let rgb = image::open(full)?.into_rgb8();
+            rgb.save(full)?;
+        }
+        Ok(())
+    })
+}
 
-    // `-resize NxN>` shrinks only if either dimension exceeds N; `>` is passed
-    // as a literal arg (not a shell redirect) so it is safe in Command::new.
-    let resize_arg: Option<String> = max_dim.map(|n| format!("{}x{}>", n, n));
-
+fn convert_jpegs(cmd: &Path, input: &Path, preview: Option<&Path>, full: Option<&Path>, stop: Option<&AtomicBool>) -> Result<()> {
+    let run = |mut command: std::process::Command| -> Result<()> {
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x08000000);
+        }
+        let status = wait_timeout(command.spawn().context("could not start HEIC converter")?, CONVERT_TIMEOUT, stop)?;
+        anyhow::ensure!(status.success(), "HEIC converter exited with {status}");
+        Ok(())
+    };
+    #[cfg(not(target_os = "macos"))]
+    {
+        let mut c = std::process::Command::new(cmd);
+        c.arg(primary_image(input));
+        if let Some(full) = full {
+            if preview.is_some() { c.arg("-write"); }
+            c.arg(full);
+        }
+        if let Some(preview) = preview { c.args(["-resize", "512x512>"]).arg(preview); }
+        run(c)
+    }
     #[cfg(target_os = "macos")]
-    let status = {
-        let mut c = std::process::Command::new(cmd);
-        if let Some(ref r) = resize_arg {
-            // sips uses --resampleHeightWidthMax for proportional downscale
-            c.args(["--resampleHeightWidthMax", r.trim_end_matches('>')]);
+    {
+        if let Some(full) = full {
+            let mut c = std::process::Command::new(cmd);
+            c.args(["-s", "format", "jpeg"]).arg(input).arg("--out").arg(full);
+            run(c)?;
         }
-        c.args([input.to_str().unwrap(), "--setProperty", "format", "jpeg",
-                "--out", output.to_str().unwrap()]);
-        wait_timeout(c.spawn().context("sips failed")?, CONVERT_TIMEOUT, stop)?
-    };
-
-    #[cfg(target_os = "windows")]
-    let status = {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x08000000;
-        let mut c = std::process::Command::new(cmd);
-        c.arg(input.to_str().unwrap());
-        if let Some(ref r) = resize_arg {
-            c.args(["-resize", r]);
+        if let Some(preview) = preview {
+            let mut c = std::process::Command::new(cmd);
+            c.args(["-s", "format", "jpeg", "--resampleHeightWidthMax", "512"])
+                .arg(full.unwrap_or(input)).arg("--out").arg(preview);
+            run(c)?;
         }
-        c.arg(output.to_str().unwrap())
-         .creation_flags(CREATE_NO_WINDOW);
-        wait_timeout(c.spawn().context("magick failed")?, CONVERT_TIMEOUT, stop)?
-    };
-
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    let status = {
-        let mut c = std::process::Command::new(cmd);
-        c.arg(input.to_str().unwrap());
-        if let Some(ref r) = resize_arg {
-            c.args(["-resize", r]);
-        }
-        c.arg(output.to_str().unwrap());
-        wait_timeout(c.spawn().context("magick/convert failed")?, CONVERT_TIMEOUT, stop)?
-    };
-
-    if status.success() { Ok(()) } else { anyhow::bail!("converter exit {}", status) }
-}
-
-
-pub fn cleanup_temp(path: &Path) {
-    let _ = std::fs::remove_file(path);
-}
-
-/// Extract pixel dimensions and capture date from a HEIC/HEIF/AVIF file.
-///
-/// Converts to a small temp JPEG via magick, reads original dimensions from
-/// the conversion output, then parses `DateTimeOriginal` from the JPEG's
-/// embedded EXIF block (local wall-clock time, not QuickTime UTC).
-///
-/// Returns `(width, height, capture_date_iso)`.
-/// Width/height are 0 and date is `None` if the conversion fails.
-pub fn heic_capture_info(path: &Path, resource_dir: Option<&Path>, stop: Option<&AtomicBool>) -> (u32, u32, Option<String>) {
-    let Some((tmp_path, w, h)) = heic_to_temp_jpeg(path, resource_dir, Some(512), stop) else {
-        return (0, 0, None);
-    };
-    let date = std::fs::read(&tmp_path)
-        .ok()
-        .and_then(|bytes| crate::scanner::record::parse_exif_date(&bytes));
-    cleanup_temp(&tmp_path);
-    (w, h, date)
+        Ok(())
+    }
 }
 

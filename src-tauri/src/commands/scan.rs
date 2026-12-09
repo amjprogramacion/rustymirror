@@ -24,6 +24,7 @@ pub async fn scan_directories(
     let app_clone  = app.clone();
     let app_clone2 = app.clone();
     let resource_dir = app.path().resource_dir().ok();
+    let image_cache_dir = cache_data_dir(&app).ok().map(|dir| dir.join("thumb_cache"));
     let cache = cache_data_dir(&app)
         .map_err(|e| { tracing::warn!("cache_data_dir failed: {e}"); e }).ok()
         .and_then(|d| {
@@ -64,6 +65,7 @@ pub async fn scan_directories(
             directories,
             prefetched,
             resource_dir,
+            image_cache_dir,
             stop,
             threshold,
             cache,

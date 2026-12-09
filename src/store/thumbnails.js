@@ -11,6 +11,7 @@ export const useThumbnailStore = defineStore('thumbnails', {
     directSrcCache: {},
     _thumbQueue: [],
     _thumbActive: 0,
+    _pending: new Map(),
     heicThumbGenerated: 0,
     networkFolders: new Set(),
   }),
@@ -19,7 +20,7 @@ export const useThumbnailStore = defineStore('thumbnails', {
       this.thumbCache = {}
       this.directSrcCache = {}
       this._thumbQueue = []
-      this._thumbActive = 0
+      this._pending.clear()
       this.heicThumbGenerated = 0
     },
     setNetworkFolders(folders) {
@@ -36,6 +37,8 @@ export const useThumbnailStore = defineStore('thumbnails', {
     // Drop in-memory thumbnails for deleted files so they can't be shown again.
     removeThumbnails(paths) {
       for (const p of paths) {
+        this.dequeueThumbnail(p)
+        this._pending.delete(p)
         delete this.thumbCache[p]
         delete this.directSrcCache[p]
       }
@@ -48,7 +51,7 @@ export const useThumbnailStore = defineStore('thumbnails', {
     enqueueThumbnail(path) {
       if (path in this.thumbCache) return
       if (this.directSrcCache[path]) return
-      if (this._thumbQueue.includes(path)) return
+      if (this._pending.has(path) || this._thumbQueue.includes(path)) return
       if (this._thumbQueue.length >= MAX_QUEUE) return
       this._thumbQueue.push(path)
       this._flushThumbQueue()
@@ -60,12 +63,15 @@ export const useThumbnailStore = defineStore('thumbnails', {
         if (path in this.thumbCache) continue
         if (this.directSrcCache[path]) continue
         this._thumbActive++
-        invoke('get_thumbnail', { path })
-          .then(src => {
+        const request = invoke('get_thumbnail', { path })
+        this._pending.set(path, request)
+        request.then(src => {
+            if (this._pending.get(path) !== request) return
             this.thumbCache[path] = src
             this.heicThumbGenerated++
           })
           .catch(() => {
+            if (this._pending.get(path) !== request) return
             const ext = fileExt(path)
             const rustOnly = ext === 'heic' || ext === 'heif' || ext === 'png'
             if (!rustOnly && !this.isNetworkPath(path)) {
@@ -75,6 +81,7 @@ export const useThumbnailStore = defineStore('thumbnails', {
             }
           })
           .finally(() => {
+            if (this._pending.get(path) === request) this._pending.delete(path)
             this._thumbActive--
             this._flushThumbQueue()
           })
