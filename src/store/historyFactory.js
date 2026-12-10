@@ -24,9 +24,10 @@ export function foldersKey(folders) {
  * @param {string}   opts.logPrefix       Used in `[prefix] load/save failed` warnings.
  * @param {string}   opts.clearLabel      Label used when logging `clearHistory`.
  * @param {Function} opts.addEntry        Custom addEntry action (has access to `this`).
+ * @param {Function} [opts.restoreEntries] Filter obsolete entries when loading saved history.
  * @param {object}   [opts.extraActions]  Extra actions (e.g. getCached) bound to the store.
  */
-export function createHistoryStore({ id, historyKey, logPrefix, clearLabel, addEntry, extraActions = {} }) {
+export function createHistoryStore({ id, historyKey, logPrefix, clearLabel, addEntry, restoreEntries, extraActions = {} }) {
   return defineStore(id, {
     state: () => ({
       entries: [],
@@ -39,7 +40,9 @@ export function createHistoryStore({ id, historyKey, logPrefix, clearLabel, addE
         try {
           const store = await getStore()
           const saved = await store.get(historyKey)
-          if (Array.isArray(saved)) this.entries = saved
+          if (!Array.isArray(saved)) return
+          this.entries = restoreEntries ? restoreEntries(saved) : saved
+          if (this.entries.length !== saved.length) await this._save()
         } catch (e) {
           console.warn(`[${logPrefix}] load failed:`, e)
         }

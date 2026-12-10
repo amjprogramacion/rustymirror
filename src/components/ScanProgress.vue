@@ -85,7 +85,7 @@ const props = defineProps({
 
 const isScanning = computed(() =>
   (props.progress?.total ?? 0) > 0 &&
-  props.progress.scanned < props.progress.total
+  (props.progress.scanned < props.progress.total || Boolean(props.scanLabel))
 )
 
 const isAnalyzing = computed(() =>

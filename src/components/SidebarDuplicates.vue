@@ -102,13 +102,16 @@
     :entries="history.entries"
     :folder-status="history.folderStatus"
     :missing-folders="history.missingFolders"
-    :active-id="store.scanDone ? store.activeHistoryEntryId : null"
+    :active-id="store.activeHistoryEntryId"
     :disabled="store.scanning"
-    @select="loadFromHistory"
+    @select="store.loadFromHistory"
     @remove="history.removeEntry"
   >
     <template #stats="{ entry }">
-      <span class="history-stats">
+      <span v-if="isPartialScan(entry)" class="history-stats history-partial" title="Select to resume this scan">
+        Partial<span v-if="entry.partialProgress?.total"> · {{ entry.partialProgress.scanned }} / {{ entry.partialProgress.total }} img</span>
+      </span>
+      <span v-else class="history-stats">
         {{ entry.imageCount ?? 0 }} img · {{ entry.duplicates }} group{{ entry.duplicates !== 1 ? 's' : '' }}
       </span>
       <div class="history-badges">
@@ -131,7 +134,7 @@
 <script setup>
 import { watch } from 'vue'
 import { useDuplicatesStore } from '../store/duplicates'
-import { useDuplicatesHistoryStore } from '../store/duplicatesHistory'
+import { isPartialScan, useDuplicatesHistoryStore } from '../store/duplicatesHistory'
 import { useFolderPicker } from '../composables/useFolderPicker'
 import SelectChevron from './SelectChevron.vue'
 import FolderSection from './FolderSection.vue'
@@ -155,18 +158,6 @@ const filters = [
 watch(() => store.filter, () => {
   document.getElementById('groups-scroll')?.scrollTo({ top: 0, behavior: 'smooth' })
 })
-
-function loadFromHistory(entry) {
-  if (store.scanning) return
-  const entryThreshold = entry.threshold ?? 90
-  store.folders = [...entry.folders]
-  store.similarityThreshold = entryThreshold
-  if (entry.id === store.activeHistoryEntryId) return
-  store.fastModeOverride      = entry.fastMode      ?? false
-  store.crossDatePhashOverride = entry.crossDatePhash ?? true
-  store.scanLabel = 'Loading scan…'
-  store.startScan()
-}
 
 function pickFolder() {
   pickDirectory(path => store.addFolder(path))
@@ -256,6 +247,8 @@ function pickFolder() {
 .pill.active .pill-count { background: #092a4d; }
 
 /* ── History badges (duplicates-only) ── */
+.history-partial { color: #f5c542; }
+
 .history-badges {
   display: inline-flex;
   align-items: center;
