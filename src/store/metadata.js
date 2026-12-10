@@ -4,7 +4,7 @@ import { listen } from '@tauri-apps/api/event'
 import { load } from '@tauri-apps/plugin-store'
 import { useSettings } from '../composables/useSettings'
 import { errorMessage } from '../utils/errors'
-import { fileName, metadataDate } from '../utils/formatters'
+import { fileName, isVideo, metadataDate } from '../utils/formatters'
 import { useMetadataHistoryStore } from './metadataHistory'
 import { useThumbnailStore } from './thumbnails'
 
@@ -93,6 +93,7 @@ export const useMetadataStore = defineStore('metadata', {
     geocoding: false,
     geocodingManual: false,
     devicesManual: false,
+    filterFileType: '',
     filterWithoutDate: false,
     filterDateFrom: '',   // 'YYYY-MM-DD' or ''
     filterDateTo:   '',
@@ -139,6 +140,7 @@ export const useMetadataStore = defineStore('metadata', {
     },
 
     filteredImages(state) {
+      const fileType = state.filterFileType
       const q       = state.searchQuery.trim().toLowerCase()
       const from    = state.filterDateFrom
       const to      = state.filterDateTo
@@ -147,6 +149,7 @@ export const useMetadataStore = defineStore('metadata', {
       const dev     = state.filterDevice
 
       let list = state.images.filter(e => {
+        if (fileType && (isVideo(e.path) ? 'video' : 'image') !== fileType) return false
         // Search query
         if (q) {
           if (!fileName(e.path).toLowerCase().includes(q)) return false
@@ -222,6 +225,7 @@ export const useMetadataStore = defineStore('metadata', {
 
   actions: {
     clearFilters() {
+      this.filterFileType = ''
       this.filterWithoutDate = false
       this.filterDateFrom = ''
       this.filterDateTo = ''

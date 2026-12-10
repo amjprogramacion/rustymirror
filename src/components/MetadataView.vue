@@ -80,25 +80,25 @@
         >
           <div class="thumb-wrap" :data-path="entry.path">
             <video
-              v-if="isVideoPath(entry.path) && thumbs.directSrcCache[entry.path]"
+              v-if="isVideo(entry.path) && thumbs.directSrcCache[entry.path]"
               :src="thumbs.directSrcCache[entry.path]"
               class="thumb"
               preload="metadata"
               muted
             />
             <img
-              v-else-if="!isVideoPath(entry.path) && thumbs.directSrcCache[entry.path]"
+              v-else-if="!isVideo(entry.path) && thumbs.directSrcCache[entry.path]"
               :src="thumbs.directSrcCache[entry.path]"
               class="thumb"
               draggable="false"
             />
             <img
-              v-else-if="!isVideoPath(entry.path) && thumbs.thumbCache[entry.path] && thumbs.thumbCache[entry.path] !== THUMB_ERROR"
+              v-else-if="!isVideo(entry.path) && thumbs.thumbCache[entry.path] && thumbs.thumbCache[entry.path] !== THUMB_ERROR"
               :src="thumbs.thumbCache[entry.path]"
               class="thumb"
               draggable="false"
             />
-            <div v-else-if="!isVideoPath(entry.path) && thumbs.thumbCache[entry.path] === THUMB_ERROR" class="thumb-placeholder">
+            <div v-else-if="!isVideo(entry.path) && thumbs.thumbCache[entry.path] === THUMB_ERROR" class="thumb-placeholder">
               <span class="thumb-ext">{{ fileExt(entry.path).toUpperCase() }}</span>
               <span class="thumb-no-preview">No preview</span>
             </div>
@@ -257,7 +257,7 @@ import { useMetadataStore } from '../store/metadata'
 import { usePanelStore } from '../store/panel'
 import { useThumbnailStore } from '../store/thumbnails'
 import { useSettings } from '../composables/useSettings'
-import { fileExt, fileName, formatSize, formatDate, metadataDate, computeMediaStats } from '../utils/formatters'
+import { fileExt, fileName, formatSize, formatDate, isVideo, metadataDate, computeMediaStats } from '../utils/formatters'
 import { errorMessage } from '../utils/errors'
 import BatchEditPanel from './BatchEditPanel.vue'
 import SearchInput from './SearchInput.vue'
@@ -274,12 +274,6 @@ const thumbs = useThumbnailStore()
 const { prefetchFilters } = useSettings()
 const gridEl    = ref(null)
 const THUMB_ERROR = '__error__'
-const VIDEO_EXTS  = new Set(['mp4', 'mov', 'avi', 'mpg', 'mpeg', 'mkv'])
-
-
-function isVideoPath(path) {
-  return VIDEO_EXTS.has(fileExt(path))
-}
 
 // ── Virtualized grid (windowing) ──────────────────────────────────────────────
 // Only the cards near the viewport are kept in the DOM / Vue's vnode tree.
@@ -368,8 +362,8 @@ watch(visibleImages, (list) => {
   for (const entry of list) {
     const path = entry.path
     if (path in thumbs.thumbCache || path in thumbs.directSrcCache) continue
-    if (isVideoPath(path)) thumbs.setDirectSrc(path, convertFileSrc(path))
-    else                   thumbs.enqueueThumbnail(path)
+    if (isVideo(path)) thumbs.setDirectSrc(path, convertFileSrc(path))
+    else               thumbs.enqueueThumbnail(path)
   }
   if (!rowHeight.value) nextTick(measure)
 }, { immediate: true })
@@ -422,7 +416,7 @@ watch(selectedKey, () => {
 
 // Close the metadata panel on sort, filter, or new scan
 watch(() => [meta.sortBy, meta.sortDir], () => panel.closePanel())
-watch(() => [meta.filterWithoutDate, meta.filterDateFrom, meta.filterDateTo, meta.filterLocation, meta.filterCustomLocation, meta.filterDevice], () => panel.closePanel())
+watch(() => [meta.filterFileType, meta.filterWithoutDate, meta.filterDateFrom, meta.filterDateTo, meta.filterLocation, meta.filterCustomLocation, meta.filterDevice], () => panel.closePanel())
 watch(() => meta.scanning, (scanning) => { if (scanning) panel.closePanel() })
 
 // When the filter/sort/search criteria change (or a new scan/history entry
@@ -433,7 +427,7 @@ watch(
   () => [
     meta.searchQuery,
     meta.sortBy, meta.sortDir,
-    meta.filterWithoutDate, meta.filterDateFrom, meta.filterDateTo,
+    meta.filterFileType, meta.filterWithoutDate, meta.filterDateFrom, meta.filterDateTo,
     meta.filterLocation, meta.filterCustomLocation, meta.filterDevice,
     meta.activeHistoryEntryId,
   ],

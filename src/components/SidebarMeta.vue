@@ -49,11 +49,28 @@
       <p class="section-label">
         Filter
         <button
-          v-if="meta.filterWithoutDate || meta.filterDateFrom || meta.filterDateTo || meta.filterLocation || meta.filterCustomLocation || meta.filterDevice"
+          v-if="meta.filterFileType || meta.filterWithoutDate || meta.filterDateFrom || meta.filterDateTo || meta.filterLocation || meta.filterCustomLocation || meta.filterDevice"
           class="filter-clear-all"
           @click="meta.clearFilters()"
         >clear all</button>
       </p>
+
+      <div class="filter-labeled-row">
+        <label class="filter-label" for="meta-file-type">File type</label>
+        <div class="filter-row">
+          <div class="select-field">
+            <select id="meta-file-type" class="sort-select filter-select" v-model="meta.filterFileType">
+              <option value="">All</option>
+              <option value="image">Image</option>
+              <option value="video">Video</option>
+            </select>
+            <SelectChevron />
+          </div>
+          <button v-if="meta.filterFileType" class="filter-clear-sq" @click="meta.filterFileType = ''" title="Clear file type">
+            <ClearIcon />
+          </button>
+        </div>
+      </div>
 
       <!-- Date range -->
       <div class="filter-labeled-row">
