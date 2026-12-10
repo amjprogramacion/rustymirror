@@ -12,7 +12,7 @@
   <SidebarDivider />
 
   <!-- Folder list -->
-  <FolderSection :folders="meta.folders" @add="pickMetaFolder" @remove="meta.removeFolder" />
+  <FolderSection :folders="meta.folders" @add="pickDirectories(meta.addFolder)" @remove="meta.removeFolder" />
 
   <template v-if="meta.scanDone">
     <SidebarDivider />
@@ -188,7 +188,7 @@ import '../styles/sidebar-shared.css'
 
 const meta        = useMetadataStore()
 const metaHistory = useMetadataHistoryStore()
-const { pickDirectory } = useFolderPicker()
+const { pickDirectories } = useFolderPicker()
 
 const sortOptions = [
   { key: 'date',     label: 'Date'     },
@@ -196,9 +196,6 @@ const sortOptions = [
   { key: 'device',   label: 'Device'   },
 ]
 
-function pickMetaFolder() {
-  pickDirectory(path => meta.addFolder(path))
-}
 </script>
 
 <style scoped>

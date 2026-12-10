@@ -12,7 +12,7 @@
   <SidebarDivider />
 
   <!-- Folder list -->
-  <FolderSection :folders="store.folders" @add="pickFolder" @remove="store.removeFolder" />
+  <FolderSection :folders="store.folders" @add="pickDirectories(store.addFolder)" @remove="store.removeFolder" />
 
   <SidebarDivider />
 
@@ -145,7 +145,7 @@ import '../styles/sidebar-shared.css'
 
 const store   = useDuplicatesStore()
 const history = useDuplicatesHistoryStore()
-const { pickDirectory } = useFolderPicker()
+const { pickDirectories } = useFolderPicker()
 
 const filters = [
   { label: 'All',     value: 'all'      },
@@ -159,9 +159,6 @@ watch(() => store.filter, () => {
   document.getElementById('groups-scroll')?.scrollTo({ top: 0, behavior: 'smooth' })
 })
 
-function pickFolder() {
-  pickDirectory(path => store.addFolder(path))
-}
 </script>
 
 <style scoped>

@@ -12,7 +12,7 @@
   <SidebarDivider />
 
   <!-- Folder list -->
-  <FolderSection :folders="org.folders" @add="pickFolder" @remove="org.removeFolder" />
+  <FolderSection :folders="org.folders" @add="pickDirectories(org.addFolder)" @remove="org.removeFolder" />
 
   <!-- Sort — only after scan -->
   <template v-if="org.scanResult">
@@ -203,11 +203,7 @@ import '../styles/sidebar-shared.css'
 
 const org = useOrganizerStore()
 const orgHistory = useOrganizerHistoryStore()
-const { pickDirectory } = useFolderPicker()
-
-function pickFolder() {
-  pickDirectory(path => org.addFolder(path))
-}
+const { pickDirectories, pickDirectory } = useFolderPicker()
 
 function pickOutputDir() {
   pickDirectory(path => org.updateConfig({ outputDirectory: path }))
