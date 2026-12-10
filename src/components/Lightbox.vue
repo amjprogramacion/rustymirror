@@ -91,7 +91,7 @@
 </template>
 
 <script setup>
-import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue'
+import { ref, shallowReactive, computed, watch, onMounted, onBeforeUnmount } from 'vue'
 import { convertFileSrc, invoke } from '@tauri-apps/api/core'
 import { useDuplicatesStore } from '../store/duplicates'
 import { useThumbnailStore } from '../store/thumbnails'
@@ -104,8 +104,8 @@ const entries = computed(() => store.lightbox?.entries ?? [])
 const index   = computed(() => store.lightbox?.index ?? 0)
 const current = computed(() => entries.value[index.value] ?? {})
 
-// Rust owns the versioned disk cache. Keep only the displayed image in memory.
-const heicImage = ref(null)
+// Keep visited full-size images for this lightbox session. A null value means a load is in flight.
+const heicImages = shallowReactive(new Map())
 const imgEl = ref(null)
 const badgeStyle = ref(null)
 
@@ -120,31 +120,30 @@ function updateBadgePos() {
   }
 }
 
-// Reset badge position when image changes
-watch(current, () => { badgeStyle.value = null })
-
-// For non-HEIC: convertFileSrc directly (full resolution, instant)
-// For HEIC: loaded async via get_full_image, null while loading
 const directSrc = computed(() => {
   const p = current.value?.path
   if (!p) return null
-  if (HEIC.has(fileExt(p))) return heicImage.value
+  if (HEIC.has(fileExt(p))) return heicImages.get(p)
   return convertFileSrc(p)
 })
 
-// Load full HEIC image when navigating to a HEIC entry
-watch(() => current.value.path, async (path, _, onCleanup) => {
-  heicImage.value = null
+// Exact copies can share a source and won't trigger another image load event.
+watch(directSrc, () => { badgeStyle.value = null })
+
+watch([() => store.lightbox, () => current.value.path], async ([session, path], [previousSession]) => {
+  if (session !== previousSession) heicImages.clear()
   if (!path || !HEIC.has(fileExt(path))) return
-  let active = true
-  onCleanup(() => { active = false })
+  if (heicImages.has(path) && heicImages.get(path) !== '__error__') return
+
+  heicImages.set(path, null)
+  let src
   try {
-    const src = await invoke('get_full_image', { path })
-    if (active) heicImage.value = src
+    src = await invoke('get_full_image', { path })
   } catch (e) {
     console.error('[RustyMirror] get_full_image failed:', path, e)
-    if (active) heicImage.value = '__error__'
+    src = '__error__'
   }
+  if (session === store.lightbox) heicImages.set(path, src)
 }, { immediate: true })
 
 function onOverlayClick(e) {
