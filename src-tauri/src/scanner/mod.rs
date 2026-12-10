@@ -27,6 +27,11 @@ use self::walk::is_heic;
 pub use self::walk::collect_images;
 pub use self::walk::collect_media;
 
+fn visual_similarity(distance: u32) -> u8 {
+    // Reserve 100% for BLAKE3 matches. Different images can share a gradient hash.
+    let percent = (64 - distance) as f32 * 100.0 / 64.0;
+    (percent.round() as u8).min(99)
+}
 
 pub fn find_duplicates<F1, F2>(
     directories: Vec<PathBuf>,
@@ -193,7 +198,10 @@ where
         tracing::debug!("scan stopped by user before phase 3");
         return interrupted();
     }
-    let ungrouped_ph: Vec<usize> = (0..records.len()).filter(|&i| !grouped[i]).collect();
+    let exact_only = phash_threshold == 0;
+    let ungrouped_ph: Vec<usize> = if exact_only { Vec::new() } else {
+        (0..records.len()).filter(|&i| !grouped[i]).collect()
+    };
     let _p3 = tracing::info_span!("phase3_phash", candidates = ungrouped_ph.len()).entered();
     tracing::debug!("phase 3 (pHash): {} files to compare", ungrouped_ph.len());
 
@@ -334,9 +342,23 @@ where
         e
     };
 
-    // Note: HEIC dimension/date corrections for exact-duplicate groups (phase 2)
-    // are applied by `entry_corrected` in the final conversion pass — no need
-    // to patch groups[].entries here since GroupBuild stores only indices.
+    let finish_scan = |groups: Vec<GroupBuild>| {
+        let mut final_groups: Vec<DuplicateGroup> = groups.into_iter().map(|gb| {
+            let mut entries: Vec<ImageEntry> = gb.indices.into_iter().map(&entry_corrected).collect();
+            mark_original(&mut entries, &retention_rule);
+            sort_by_date(&mut entries);
+            DuplicateGroup { kind: gb.kind, entries, similarity: gb.similarity }
+        }).collect();
+        final_groups.sort_by(|a, b| {
+            a.entries.first().map(|e| e.modified.as_str())
+                .cmp(&b.entries.first().map(|e| e.modified.as_str()))
+        });
+        tracing::info!(groups = final_groups.len(), failed_files = failed_files.len(), "scan complete");
+        if stop.load(AOrdering::Relaxed) { return interrupted(); }
+        Ok(ScanResult { groups: final_groups, failed_files, partial_progress: None })
+    };
+
+    if exact_only { return finish_scan(groups); }
 
     // 3c — pHash comparison with user threshold
     analyze_cb(AnalyzeProgress { analyzed: 0, total: ungrouped_ph.len(),
@@ -439,16 +461,13 @@ where
         if cluster.len() < 2 { continue; }
         ph_grouped[a] = true;
 
-        // max_dist ≤ phash_threshold is guaranteed by construction
-        let (kind, similarity) = if max_dist == 0 {
-            (SimilarityKind::Exact, Some(100u8))
-        } else {
-            let pct = (((64 - max_dist) as f32 / 64.0) * 100.0).round() as u8;
-            (SimilarityKind::Similar, Some(pct))
-        };
         let g_indices: Vec<usize> = cluster.iter().map(|&pos| ph_pairs[pos].0).collect();
         for &pos in &cluster { grouped[ph_pairs[pos].0] = true; }
-        groups.push(GroupBuild { kind, indices: g_indices, similarity });
+        groups.push(GroupBuild {
+            kind: SimilarityKind::Similar,
+            indices: g_indices,
+            similarity: Some(visual_similarity(max_dist)),
+        });
 
         let now = std::time::Instant::now();
         if now.duration_since(last_ph_progress).as_millis() >= 100 || a == n.saturating_sub(1) {
@@ -498,8 +517,7 @@ where
                 }
             }
             if max_dist <= min_hamming {
-                let pct = (((64 - max_dist) as f32 / 64.0) * 100.0).round() as u8;
-                Some(pct)
+                Some(visual_similarity(max_dist))
             } else { None }
         } else { None };
 
@@ -605,11 +623,7 @@ where
                 }
             }
 
-            let similarity = if max_dist == 0 {
-                Some(100u8)
-            } else {
-                Some((((64 - max_dist) as f32 / 64.0) * 100.0).round() as u8)
-            };
+            let similarity = Some(visual_similarity(max_dist));
 
             // Record absorbed record indices per source group for later pruning.
             for &idx in &cluster {
@@ -663,30 +677,7 @@ where
         }
     }
 
-    // ── Final conversion: GroupBuild → DuplicateGroup ─────────────────────────
-    // Exactly one ImageEntry clone per group member, after all phases have
-    // settled the final member sets. mark_original and sort_by_date are applied
-    // here so they see the corrected dimensions and the definitive membership.
-    let mut final_groups: Vec<DuplicateGroup> = groups.into_iter().map(|gb| {
-        let mut entries: Vec<ImageEntry> = gb.indices.iter()
-            .map(|&i| entry_corrected(i)).collect();
-        mark_original(&mut entries, &retention_rule);
-        sort_by_date(&mut entries);
-        DuplicateGroup { kind: gb.kind, entries, similarity: gb.similarity }
-    }).collect();
-
-    final_groups.sort_by(|a, b| {
-        a.entries.first().map(|e| e.modified.as_str())
-            .cmp(&b.entries.first().map(|e| e.modified.as_str()))
-    });
-
-    tracing::info!(
-        groups = final_groups.len(),
-        failed_files = failed_files.len(),
-        "scan complete"
-    );
-    if stop.load(AOrdering::Relaxed) { return interrupted(); }
-    Ok(ScanResult { groups: final_groups, failed_files, partial_progress: None })
+    finish_scan(groups)
 }
 
 /// Re-apply a retention rule to an already-scanned set of groups without a full rescan.
@@ -698,4 +689,50 @@ pub fn apply_retention_rule(mut groups: Vec<DuplicateGroup>, rule: &RetentionRul
         mark_original(&mut g.entries, rule);
     }
     groups
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use image::{GrayImage, Luma};
+
+    #[test]
+    fn only_identical_files_are_exact() {
+        let dir = tempfile::tempdir().unwrap();
+        let photo = dir.path().join("20260403_134337_a.png");
+        let next = dir.path().join("20260403_134337_b.png");
+        let original = dir.path().join("original.png");
+        let copy = dir.path().join("copy.png");
+        // Different solid colors have the same gradient hash. The shared timestamp
+        // also exercises the filename fallback when the slider is at 100%.
+        for (path, shade) in [(&photo, 40), (&next, 80), (&original, 120)] {
+            GrayImage::from_pixel(32, 32, Luma([shade])).save(path).unwrap();
+        }
+        std::fs::copy(&original, &copy).unwrap();
+
+        let cache_dir = tempfile::tempdir().unwrap();
+        let cache = Arc::new(crate::cache::Cache::open(cache_dir.path()).unwrap());
+        for (threshold, fast_mode) in [(6, false), (6, true), (0, true)] {
+            let result = find_duplicates(
+                vec![dir.path().to_owned()], None, None, None,
+                Arc::new(AtomicBool::new(false)), threshold, Some(cache.clone()), true, fast_mode,
+                RetentionRule::HighestResolution, |_, _| {}, |_| {},
+            ).unwrap();
+            assert!(result.failed_files.is_empty());
+            let check_group = |kind, expected_paths: [&Path; 2], score| {
+                let group = result.groups.iter().find(|g| g.kind == kind).unwrap();
+                let mut paths: Vec<_> = group.entries.iter().map(|e| Path::new(&e.path)).collect();
+                paths.sort();
+                assert_eq!(paths, expected_paths);
+                assert_eq!(group.similarity, Some(score));
+            };
+            check_group(SimilarityKind::Exact, [&copy, &original], 100);
+            if threshold == 0 {
+                assert_eq!(result.groups.len(), 1);
+            } else {
+                assert_eq!(result.groups.len(), 2);
+                check_group(SimilarityKind::Similar, [&photo, &next], 99);
+            }
+        }
+    }
 }

@@ -1,5 +1,7 @@
 import { createHistoryStore, foldersKey } from './historyFactory'
 
+const GROUPING_VERSION = 2
+
 // Cache key includes threshold, fastMode and crossDatePhash so that each combination
 // produces a separate history entry (different options may return different groups).
 function cacheKey(folders, threshold, fastMode, crossDatePhash) {
@@ -12,6 +14,13 @@ function entryCacheKey(e) {
 
 export function isPartialScan(entry) {
   return entry.partialProgress != null || entry.durationMs === -1
+}
+
+export function needsExactMatchRescan(entry) {
+  // Old snapshots have no content hashes to distinguish exact from visual matches.
+  return entry.groupingVersion !== GROUPING_VERSION && Array.isArray(entry.groups) && entry.groups.some(group =>
+    group.kind === 'exact' || group.similarity === 100 || entry.threshold === 100
+  )
 }
 
 function hasSavedResults(entry) {
@@ -43,6 +52,7 @@ export const useDuplicatesHistoryStore = createHistoryStore({
 
     const entry = {
       ...options,
+      groupingVersion: GROUPING_VERSION,
       id: existing?.id ?? Date.now(),
       date: existing?.date ?? new Date().toISOString(),
       durationMs: existing?.durationMs > 0 && !isPartialScan(existing) ? existing.durationMs : durationMs,
@@ -82,7 +92,7 @@ export const useDuplicatesHistoryStore = createHistoryStore({
       const key = cacheKey(folders, threshold, fastMode, crossDatePhash)
       if (!fingerprint) return null
       return this.entries.find(e => entryCacheKey(e) === key && e.fingerprint === fingerprint &&
-        hasSavedResults(e) && !e.failedFiles?.length) ?? null
+        hasSavedResults(e) && !needsExactMatchRescan(e) && !e.failedFiles?.length) ?? null
     },
   },
 })

@@ -22,7 +22,7 @@ import { load } from '@tauri-apps/plugin-store'
 import { logger } from '../utils/logger'
 import { errorMessage } from '../utils/errors'
 import { fileName, fileExt } from '../utils/formatters'
-import { isPartialScan, useDuplicatesHistoryStore } from './duplicatesHistory'
+import { isPartialScan, needsExactMatchRescan, useDuplicatesHistoryStore } from './duplicatesHistory'
 import { useMetadataStore } from './metadata'
 import { useSettings } from '../composables/useSettings'
 import { useThumbnailStore } from './thumbnails'
@@ -351,6 +351,10 @@ export const useDuplicatesStore = defineStore('duplicates', {
       if (this.scanDone && this.activeHistoryEntryId === entry.id) return
 
       this.resetScanResults()
+      if (needsExactMatchRescan(entry)) {
+        this.error = 'This saved scan used an older rule for exact duplicates.'
+        return
+      }
       if (!Array.isArray(entry.groups) || (entry.groups.length === 0 && entry.duplicates > 0)) {
         this.error = 'No group results were saved for this scan.'
         return

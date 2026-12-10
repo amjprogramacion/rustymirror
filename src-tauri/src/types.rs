@@ -56,7 +56,8 @@ pub enum RetentionRule {
 pub struct DuplicateGroup {
     pub kind: SimilarityKind,
     pub entries: Vec<ImageEntry>,
-    /// Similarity percentage (0-100). 100 = exact, None = not applicable (sameDate/exact)
+    /// Exact content matches score 100. Visual scores are capped at 99.
+    /// A timestamp group can have no visual score.
     pub similarity: Option<u8>,
 }
 

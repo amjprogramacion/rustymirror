@@ -10,7 +10,7 @@ Choose a tool in the sidebar, add one or more folders, and press **Scan**. Each 
 
 ### Duplicate finder
 
-The finder groups images by exact file content (BLAKE3), visual similarity (64-bit perceptual hashes), or a shared `YYYYMMDD_HHMMSS` timestamp in the filename. The similarity slider runs from 75% to 100% and defaults to 90%. Fast mode uses embedded EXIF thumbnails when available. Cross-date similarity can also compare images from different timestamp groups.
+The finder groups images by exact file content (BLAKE3), visual similarity (64-bit perceptual hashes), or a shared `YYYYMMDD_HHMMSS` timestamp in the filename. The similarity slider runs from 75% to 100% and defaults to 90%. At 100%, only byte-identical files are grouped. Visual matches score up to 99%, even when two images share a perceptual hash. Fast mode uses embedded EXIF thumbnails when available. Cross-date similarity can also compare images from different timestamp groups.
 
 Choose which image to keep by resolution, sharpness, age, or filename pattern. Use the arrow keys to browse a group, **Space** to toggle selection, and **Enter** to compare images in the lightbox. Mark a group as reviewed to hide it on subsequent scans. **Select copies** skips originals and reviewed groups.
 
