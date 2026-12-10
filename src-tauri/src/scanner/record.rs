@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use unicode_normalization::UnicodeNormalization;
 
-use crate::cache::CachedFile;
+use crate::cache::{CacheKey, CachedFile};
 use image::GenericImageView;
 use crate::hasher::{perceptual_hash_from_bytes, perceptual_hash_from_image, laplacian_variance_from_image, try_thumbnail_hash, read_file_data};
 use crate::types::{FailedFileKind, ImageEntry};
@@ -201,6 +201,37 @@ pub(super) fn build_cached_file(r: &FileRecord, phash: Option<String>, fast_phas
         modified:    r.entry.modified.clone(),
         blur_score:  r.entry.blur_score,
     }
+}
+
+/// Restore the phase-one record only when both the file and scan mode still match.
+pub(super) fn restore_record(path: &Path, cached: &CacheKey, fast_mode: bool) -> Option<FileRecord> {
+    let meta = std::fs::metadata(path).ok()?;
+    if meta.len() != cached.size_bytes { return None; }
+    let mtime_key = mtime_rfc3339(&meta);
+    let data = &cached.data;
+    let valid = match &data.header_hash {
+        Some(hash) => read_header_hash(path).as_ref() == Some(hash),
+        None => cached.mtime == mtime_key,
+    };
+    if !valid { return None; }
+    let ph = data.phash_hex_for_mode(fast_mode).and_then(hex_to_phash);
+    if ph.is_none() && (data.phash.is_some() || data.fast_phash.is_some()) { return None; }
+    Some(FileRecord {
+        entry: ImageEntry {
+            path: path.to_string_lossy().into_owned(),
+            size_bytes: cached.size_bytes,
+            width: data.width,
+            height: data.height,
+            modified: data.modified.clone(),
+            blur_score: data.blur_score,
+            ..Default::default()
+        },
+        ex_hash: data.blake3.clone(),
+        ts_tag: extract_timestamp_tag(path),
+        ph,
+        mtime_key,
+        header_hash: data.header_hash.clone(),
+    })
 }
 
 /// Resolve pHash by value. Tries: records[i].ph → heic_extra → on_demand → disk.

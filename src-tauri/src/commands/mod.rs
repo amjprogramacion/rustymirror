@@ -106,13 +106,6 @@ impl From<tauri::Error> for AppError {
 
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ScanResult {
-    pub groups: Vec<crate::types::DuplicateGroup>,
-    pub failed_files: Vec<crate::types::FailedFile>,
-}
-
-#[derive(serde::Serialize)]
-#[serde(rename_all = "camelCase")]
 pub struct MetaScanResult {
     pub images: Vec<crate::types::ImageEntry>,
     pub failed_files: Vec<crate::types::FailedFile>,

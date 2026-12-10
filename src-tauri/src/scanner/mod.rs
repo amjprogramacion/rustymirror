@@ -13,15 +13,14 @@ use rayon::prelude::*;
 
 use crate::cache::CachedFile;
 use crate::heic::{heic_header, jpeg_bytes, JpegSize};
-use crate::types::{AnalyzeProgress, DuplicateGroup, FailedFile, FailedFileKind, ImageEntry, RetentionRule, SimilarityKind};
+use crate::types::{AnalyzeProgress, DuplicateGroup, FailedFile, FailedFileKind, ImageEntry, RetentionRule, ScanResult, SimilarityKind};
 
 use self::bktree::BkTree;
 use self::grouping::{mark_original, sort_by_date};
 use self::record::{
     FileRecord, HeicExtra,
-    build_cached_file, cache_key, hex_to_phash, make_record,
-    mtime_rfc3339, parse_exif_date, phash_to_hex, read_header_hash,
-    resolve_phash_owned,
+    build_cached_file, cache_key, make_record, parse_exif_date, phash_to_hex,
+    resolve_phash_owned, restore_record,
 };
 use self::walk::is_heic;
 
@@ -42,15 +41,16 @@ pub fn find_duplicates<F1, F2>(
     retention_rule: RetentionRule,
     scan_cb:    F1,
     analyze_cb: F2,
-) -> Result<(Vec<DuplicateGroup>, Vec<FailedFile>)>
+) -> Result<ScanResult>
 where
     F1: Fn(usize, usize) + Send + Sync,
     F2: Fn(AnalyzeProgress) + Send + Sync,
 {
     // Reuse the pre-enumerated list from directory_fingerprint if available,
     // otherwise enumerate again (avoids a second SMB traversal on NAS drives).
-    let paths = prefetched_paths.unwrap_or_else(|| collect_images(&directories));
+    let paths = prefetched_paths.unwrap_or_else(|| collect_images(&directories, Some(&stop)));
     let total = paths.len();
+    if stop.load(AOrdering::Relaxed) { return Ok(ScanResult::interrupted(0, total)); }
 
     let mut ext_counts: HashMap<String, usize> = HashMap::new();
     for p in &paths {
@@ -65,185 +65,64 @@ where
     // ── Phase 1: incremental scan ────────────────────────────────────────────
     let _p1 = tracing::info_span!("phase1_hash", total).entered();
     let t1 = std::time::Instant::now();
-    let counter = std::sync::atomic::AtomicUsize::new(0);
-    let stop_phase1 = stop.clone();
-
-    // HEIC pHash is deferred to phase 3 (magick conversion), so phase 1 work
-    // per HEIC file is just a cache lookup or a blake3 read — much faster than
-    // a full image decode. Report progress only for non-HEIC files so N/M
-    // reflects the actual heavy work in this phase.
-    // Fall back to total so the UI still moves in all-HEIC libraries.
-    let non_heic_total = paths.iter().filter(|p| !is_heic(p)).count();
-    let scan_total = if non_heic_total > 0 { non_heic_total } else { total };
-
     let path_strings: Vec<String> = paths.iter()
         .map(|p| cache_key(&p.to_string_lossy())).collect();
-
     let bulk_cache = cache.as_ref()
         .map(|c| c.get_bulk(&path_strings))
         .unwrap_or_default();
 
-    let cache_hits        = std::sync::atomic::AtomicUsize::new(0);
-    let dbg_size_match    = std::sync::atomic::AtomicUsize::new(0);
-    let dbg_has_hh        = std::sync::atomic::AtomicUsize::new(0);
-    let dbg_hh_match      = std::sync::atomic::AtomicUsize::new(0);
-    let dbg_hh_read_fail  = std::sync::atomic::AtomicUsize::new(0);
-    tracing::debug!(
-        cache_rows = cache.as_ref().map(|c| c.count()).unwrap_or(0),
-        paths = paths.len(),
-        cache_available = cache.is_some(),
-        "phase 1 starting"
-    );
+    // Validate all cached files before hashing any misses. Keep the original
+    // path order for the later grouping phases regardless of which files hit.
+    let mut results: Vec<Option<Result<FileRecord, FailedFileKind>>> = paths.par_iter()
+        .zip(&path_strings)
+        .map(|(path, key)| {
+            if stop.load(AOrdering::Relaxed) { return None; }
+            restore_record(path, bulk_cache.get(key)?, fast_mode).map(Ok)
+        })
+        .collect();
+    let hits = results.iter().flatten().count();
+    if stop.load(AOrdering::Relaxed) { return Ok(ScanResult::interrupted(hits, total)); }
+    let counter = std::sync::atomic::AtomicUsize::new(hits);
+    scan_cb(hits, total);
+    tracing::debug!(cache.rows = cache.as_ref().map(|c| c.count()), cache.hits = hits,
+        cache.misses = total - hits, "phase 1 cache stats");
 
-    // Process one file: returns the FileRecord (or None on stop, Err on failure).
-    // `path_cache_key` is pre-computed by the caller (already normalised in
-    // `path_strings`) — avoids a redundant NFC+lowercase pass per file.
-    let process_one = |path: &PathBuf, path_cache_key: &str| -> Option<Result<FileRecord, FailedFileKind>> {
-        if stop_phase1.load(AOrdering::Relaxed) { return None; }
+    // Hash the remaining files one folder at a time and persist finished
+    // batches even if the user stops in the middle of a folder.
+    let mut start = 0;
+    for folder in paths.chunk_by(|a, b| a.parent() == b.parent()) {
+        if stop.load(AOrdering::Relaxed) { break; }
 
-        let path_str = path.to_string_lossy().to_string();
-
-        let meta = match std::fs::metadata(path) {
-            Ok(m) => m,
-            Err(e) => return Some(Err(FailedFileKind::from_io(&e))),
-        };
-        let size  = meta.len();
-        let mtime = mtime_rfc3339(&meta);
-
-        let record = if let Some(entry) = bulk_cache.get(path_cache_key) {
-            if entry.size_bytes == size {
-                dbg_size_match.fetch_add(1, AOrdering::Relaxed);
-                // Validate the entry: prefer header_hash (mtime-independent),
-                // fall back to mtime for old entries that don't have one yet.
-                let valid = if let Some(cached_hh) = &entry.data.header_hash {
-                    dbg_has_hh.fetch_add(1, AOrdering::Relaxed);
-                    let actual = read_header_hash(path);
-                    if actual.is_none() { dbg_hh_read_fail.fetch_add(1, AOrdering::Relaxed); }
-                    let matches = actual.as_deref() == Some(cached_hh.as_str());
-                    if matches { dbg_hh_match.fetch_add(1, AOrdering::Relaxed); }
-                    matches
-                } else {
-                    entry.mtime == mtime
-                };
-
-                if valid {
-                    // Check if the pHash for the requested mode is already cached.
-                    let cached_ph = entry.data.phash_hex_for_mode(fast_mode).and_then(hex_to_phash);
-                    if cached_ph.is_some() || entry.data.phash.is_none() && entry.data.fast_phash.is_none() {
-                        cache_hits.fetch_add(1, AOrdering::Relaxed);
-                        Ok(FileRecord {
-                            entry: ImageEntry {
-                                path:        path_str,
-                                size_bytes:  size,
-                                width:       entry.data.width,
-                                height:      entry.data.height,
-                                modified:    entry.data.modified.clone(),
-                                blur_score:  entry.data.blur_score,
-                                is_original: false,
-                                ..Default::default()
-                            },
-                            ex_hash:     entry.data.blake3.clone(),
-                            ts_tag:      record::extract_timestamp_tag(path),
-                            ph:          cached_ph,
-                            mtime_key:   mtime,
-                            header_hash: entry.data.header_hash.clone(),
-                        })
-                    } else {
-                        // pHash exists but only for the other mode — re-read the file.
-                        make_record(path, fast_mode)
-                    }
-                } else {
-                    // Header hash mismatch — file changed, re-read.
-                    make_record(path, fast_mode)
+        let end = start + folder.len();
+        let pending = std::sync::Mutex::new(Vec::with_capacity(5));
+        results[start..end].par_iter_mut().enumerate().for_each(|(offset, slot)| {
+            if slot.is_some() || stop.load(AOrdering::Relaxed) { return; }
+            let idx = start + offset;
+            let result = make_record(&paths[idx], fast_mode);
+            if let (Ok(record), Some(c)) = (&result, &cache) {
+                let key = &path_strings[idx];
+                let other_hash = bulk_cache.get(key)
+                    .filter(|old| old.data.blake3 == record.ex_hash)
+                    .and_then(|old| old.data.phash_hex_for_mode(!fast_mode).map(str::to_owned));
+                let (phash, fast_phash) = CachedFile::phash_pair_for_mode(
+                    fast_mode, record.ph.as_ref().map(phash_to_hex), other_hash);
+                let mut batch = pending.lock().unwrap();
+                batch.push((key.clone(), record.mtime_key.clone(), build_cached_file(record, phash, fast_phash)));
+                if batch.len() >= 5 {
+                    let rows = std::mem::take(&mut *batch);
+                    drop(batch);
+                    let _ = c.put_batch(&rows);
                 }
-            } else {
-                // Size changed — file definitely changed, re-read.
-                make_record(path, fast_mode)
             }
-        } else {
-            // Not in DB at all — skip the redundant per-file SQLite lookup.
-            make_record(path, fast_mode)
-        };
-
-        if !is_heic(path) || scan_total == total {
-            let done = counter.fetch_add(1, AOrdering::Relaxed) + 1;
-            scan_cb(done, scan_total);
-        }
-        Some(record)
-    };
-
-    // ── Folder-sequential, intra-folder parallel processing ──────────────────
-    // paths is already sorted, so files in the same directory are contiguous.
-    // We group consecutive paths by parent dir, process each group with par_iter
-    // (parallelism within a folder), then move to the next folder only after the
-    // current one is fully done.  This guarantees that a cancelled scan always
-    // leaves complete folders in cache, so the next scan resumes with a clean
-    // fast segment rather than scattered cache hits.
-    let mut results: Vec<Option<Result<FileRecord, FailedFileKind>>> = (0..paths.len()).map(|_| None).collect();
-
-    // Build groups of (start_index, len) sharing the same parent directory.
-    let mut folder_groups: Vec<(usize, usize)> = Vec::new();
-    let mut group_start = 0usize;
-    while group_start < paths.len() {
-        let parent = paths[group_start].parent().map(|p| p.to_path_buf());
-        let mut end = group_start + 1;
-        while end < paths.len() && paths[end].parent().map(|p| p.to_path_buf()) == parent {
-            end += 1;
-        }
-        folder_groups.push((group_start, end - group_start));
-        group_start = end;
-    }
-
-    'folders: for (start, len) in folder_groups {
-        if stop_phase1.load(AOrdering::Relaxed) { break 'folders; }
-
-        // Accumulates cache entries across threads; flushes to SQLite every 5 files.
-        let pending: std::sync::Mutex<Vec<(String, String, CachedFile)>> =
-            std::sync::Mutex::new(Vec::with_capacity(5));
-
-        let folder_results: Vec<Option<Result<FileRecord, FailedFileKind>>> = (start..start + len)
-            .into_par_iter()
-            .map(|idx| {
-                let result = process_one(&paths[idx], &path_strings[idx]);
-                if let (Some(Ok(r)), Some(ref c)) = (&result, &cache) {
-                    let ph_hex = r.ph.as_ref().map(phash_to_hex);
-                    let existing = bulk_cache.get(&cache_key(&r.entry.path));
-                    let preserve = existing.and_then(|e| e.data.phash_hex_for_mode(!fast_mode).map(str::to_owned));
-                    let (phash, fast_phash) = CachedFile::phash_pair_for_mode(fast_mode, ph_hex, preserve);
-                    let mut guard = pending.lock().unwrap();
-                    guard.push((cache_key(&r.entry.path), r.mtime_key.clone(), build_cached_file(r, phash, fast_phash)));
-                    if guard.len() >= 5 {
-                        let batch = std::mem::take(&mut *guard);
-                        drop(guard);
-                        let _ = c.put_batch(&batch);
-                    }
-                }
-                result
-            })
-            .collect();
-
-        // Flush any remaining entries that didn't fill a full batch.
-        if let Some(ref c) = cache {
+            *slot = Some(result);
+            scan_cb(counter.fetch_add(1, AOrdering::Relaxed) + 1, total);
+        });
+        if let Some(c) = &cache {
             let tail = pending.into_inner().unwrap();
             if !tail.is_empty() { let _ = c.put_batch(&tail); }
         }
-
-        for (i, rec) in folder_results.into_iter().enumerate() {
-            results[start + i] = rec;
-        }
+        start = end;
     }
-
-    let hits = cache_hits.load(AOrdering::Relaxed);
-    tracing::debug!(
-        cache.hits = hits,
-        cache.misses = total - hits,
-        cache.hit_pct = hits * 100 / total.max(1),
-        cache.size_match = dbg_size_match.load(AOrdering::Relaxed),
-        cache.has_header_hash = dbg_has_hh.load(AOrdering::Relaxed),
-        cache.hh_match = dbg_hh_match.load(AOrdering::Relaxed),
-        cache.hh_read_fail = dbg_hh_read_fail.load(AOrdering::Relaxed),
-        "phase 1 cache stats"
-    );
 
     // Collect failed files: paths where result is Err and scan was not stopped.
     let failed_files: Vec<FailedFile> = if stop.load(AOrdering::Relaxed) {
@@ -276,10 +155,11 @@ where
 
     if stop.load(AOrdering::Relaxed) {
         tracing::debug!("scan stopped by user — partial cache saved ({} records)", records.len());
-        return Ok((vec![], vec![]));
+        return Ok(ScanResult::interrupted(records.len(), total));
     }
 
     let mut grouped = vec![false; records.len()];
+    let interrupted = || Ok(ScanResult::interrupted(records.len(), total));
 
     // Internal accumulator: stores record indices only during phases 2-5.
     // ImageEntry is cloned exactly once per group member in the final conversion
@@ -311,15 +191,7 @@ where
     // ── Phase 3: perceptual hash (user threshold) ─────────────────────────────
     if stop.load(AOrdering::Relaxed) {
         tracing::debug!("scan stopped by user before phase 3");
-        // HEIC extras not yet computed — use raw record entries directly.
-        let partial: Vec<DuplicateGroup> = groups.into_iter().map(|gb| {
-            let mut entries: Vec<ImageEntry> = gb.indices.iter()
-                .map(|&i| records[i].entry.clone()).collect();
-            mark_original(&mut entries, &retention_rule);
-            sort_by_date(&mut entries);
-            DuplicateGroup { kind: gb.kind, entries, similarity: gb.similarity }
-        }).collect();
-        return Ok((partial, failed_files));
+        return interrupted();
     }
     let ungrouped_ph: Vec<usize> = (0..records.len()).filter(|&i| !grouped[i]).collect();
     let _p3 = tracing::info_span!("phase3_phash", candidates = ungrouped_ph.len()).entered();
@@ -338,19 +210,23 @@ where
     let heic_need_dims_only: Vec<usize> = all_heic_indices.iter().cloned()
         .filter(|&i| grouped[i] && records[i].entry.width == 0).collect();
     let heic_count = heic_need_convert.len();
+    let heic_total = ungrouped_heic_indices.len();
+    let converted = heic_total - heic_count;
 
     tracing::debug!("phase 3: {} HEIC ({} need pHash, {} from cache, {} grouped need dims)",
         ungrouped_heic_indices.len(), heic_count,
         ungrouped_heic_indices.len() - heic_count,
         heic_need_dims_only.len());
 
-    analyze_cb(AnalyzeProgress { analyzed: 0, total: 0,
-        phase: "Preparing images for conversion…".into() });
+    if heic_count > 0 {
+        analyze_cb(AnalyzeProgress { analyzed: converted, total: heic_total,
+            phase: "Converting images…".into() });
+    }
 
     // ── Phase 3a+3b: load preview → hash → cache per file ────────────────────
     // Each file is written to cache immediately after hashing so that stopping
     // mid-scan doesn't require re-conversion on the next run.
-    let phase3_counter = std::sync::atomic::AtomicUsize::new(0);
+    let phase3_counter = std::sync::atomic::AtomicUsize::new(converted);
     let mut heic_extra: HashMap<usize, HeicExtra> = heic_need_convert
         .par_iter()
         .filter_map(|&i| {
@@ -360,9 +236,6 @@ where
             let entry = &records[i].entry;
             let (w, h, header_date) = if entry.width > 0 && entry.height > 0 { (entry.width, entry.height, None) }
                 else { heic_header(&path, resource_dir.as_deref(), Some(&stop)) };
-            let done = phase3_counter.fetch_add(1, AOrdering::Relaxed) + 1;
-            analyze_cb(AnalyzeProgress { analyzed: done, total: heic_count.max(1),
-                phase: "Converting images…".into() });
             let ph = crate::hasher::perceptual_hash_from_bytes(&preview, fast_mode).ok()?;
             let modified = parse_exif_date(&preview).or(header_date)
                 .unwrap_or_else(|| records[i].entry.modified.clone());
@@ -384,11 +257,15 @@ where
                     blur_score:  None,
                 })]);
             }
+            let done = phase3_counter.fetch_add(1, AOrdering::Relaxed) + 1;
+            analyze_cb(AnalyzeProgress { analyzed: done, total: heic_total,
+                phase: "Converting images…".into() });
             Some((i, HeicExtra { ph, width: w, height: h, modified }))
         })
         .collect();
 
     for &i in &ungrouped_heic_indices {
+        if stop.load(AOrdering::Relaxed) { return interrupted(); }
         if heic_extra.contains_key(&i) { continue; }
         if let Some(ph) = records[i].ph.clone() {
             heic_extra.insert(i, HeicExtra {
@@ -512,6 +389,7 @@ where
     } else {
         let mut t = BkTree::new(n);
         for (i, (_, hash)) in ph_pairs.iter().enumerate() {
+            if stop.load(AOrdering::Relaxed) { return interrupted(); }
             t.insert(i, (*hash).clone());
         }
         t
@@ -535,6 +413,7 @@ where
     //
     // max_dist is tracked incrementally during formation — no post-loop needed.
     for a in 0..n {
+        if stop.load(AOrdering::Relaxed) { return interrupted(); }
         if ph_grouped[a] { continue; }
         let mut cluster: Vec<usize> = vec![a];
         let mut max_dist = 0u32;
@@ -598,6 +477,7 @@ where
     // groups[before..].indices directly — no separate samedate_group_indices needed.
     let before = groups.len();
     for (_, indices) in &ts_map {
+        if stop.load(AOrdering::Relaxed) { return interrupted(); }
         if indices.len() < 2 { continue; }
 
         // Compute intra-group similarity using minimum threshold (Hamming ≤ 16, ~75%)
@@ -686,6 +566,7 @@ where
         let mut new_groups: Vec<GroupBuild> = Vec::new();
 
         for a in 0..m {
+            if stop.load(AOrdering::Relaxed) { return interrupted(); }
             if sd_grouped[a] || ph_flat[a].is_none() { continue; }
 
             let mut cluster = vec![a];
@@ -804,7 +685,8 @@ where
         failed_files = failed_files.len(),
         "scan complete"
     );
-    Ok((final_groups, failed_files))
+    if stop.load(AOrdering::Relaxed) { return interrupted(); }
+    Ok(ScanResult { groups: final_groups, failed_files, partial_progress: None })
 }
 
 /// Re-apply a retention rule to an already-scanned set of groups without a full rescan.
