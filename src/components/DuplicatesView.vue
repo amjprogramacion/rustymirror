@@ -12,6 +12,14 @@
   />
 
   <!-- Empty state -->
+  <div class="empty-state" v-else-if="store.error">
+    <p class="empty-title">{{ store.error }}</p>
+    <p class="empty-sub">Press <strong>Scan</strong> to check the selected folders.</p>
+  </div>
+  <div class="empty-state" v-else-if="!store.scanDone && store.activeHistoryEntryId != null">
+    <p class="empty-title">Scan stopped</p>
+    <p class="empty-sub">Select the <strong>Partial</strong> scan in Recent scans to continue.</p>
+  </div>
   <div class="empty-state" v-else-if="!store.scanDone">
     <p class="empty-title">No folders selected</p>
     <p class="empty-sub">Add folders in the sidebar and press <strong>Scan</strong> to find duplicates.</p>
@@ -59,7 +67,7 @@
     <p v-if="store.reviewError" class="review-error" role="alert">{{ store.reviewError }}</p>
 
     <!-- Groups -->
-    <div id="groups-scroll" class="groups-scroll">
+    <div id="groups-scroll" class="groups-scroll" :key="store.activeHistoryEntryId">
       <div v-if="store.filteredGroups.length === 0" class="no-results">
         <template v-if="!store.showReviewed && store.reviewedGroups.size === store.groups.length && store.groups.length">
           All groups have been reviewed.

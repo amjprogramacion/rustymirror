@@ -10,49 +10,79 @@ function entryCacheKey(e) {
   return cacheKey(e.folders, e.threshold ?? 90, e.fastMode ?? false, e.crossDatePhash ?? true)
 }
 
+export function isPartialScan(entry) {
+  return entry.partialProgress != null || entry.durationMs === -1
+}
+
+function hasSavedResults(entry) {
+  return !isPartialScan(entry) && Array.isArray(entry.groups) &&
+    (entry.duplicates == null || entry.groups.length === entry.duplicates)
+}
+
 export const useDuplicatesHistoryStore = createHistoryStore({
   id: 'duplicatesHistory',
   historyKey: 'scanHistory',
   logPrefix: 'history',
   clearLabel: 'scan history',
 
-  // Each entry: { id, folders, date, duplicates, imageCount, fingerprint, groups, threshold }
-  async addEntry(folders, duplicates, imageCount, groups, fingerprint, threshold, fastMode, crossDatePhash, durationMs) {
-    const key = cacheKey(folders, threshold, fastMode, crossDatePhash)
-    const match = e => entryCacheKey(e) === key
-    // Preserve original date, id and duration when the same scan is re-run (cache hit).
-    const existing = this.entries.find(match)
+  // Older versions could leave a checkpoint alongside a later finished scan.
+  // A checkpoint created after the result is still resumable.
+  restoreEntries(entries) {
+    const finished = entries.filter(hasSavedResults)
+    return entries.filter(entry => !isPartialScan(entry) || !finished.some(result =>
+      entryCacheKey(result) === entryCacheKey(entry) && Date.parse(result.date) > Date.parse(entry.date)
+    ))
+  },
+
+  async addEntry(options, { groups = [], failedFiles = [], partialProgress, fingerprint, durationMs }, resumeId) {
+    const key = entryCacheKey(options)
+    const sameScan = e => entryCacheKey(e) === key
+    const existing = this.entries.find(e => e.id === resumeId)
+      ?? this.entries.find(e => sameScan(e) && isPartialScan(e))
+      ?? (!partialProgress ? this.entries.find(sameScan) : null)
 
     const entry = {
-      // Keep original id so activeHistoryEntryId remains valid across cache hits.
+      ...options,
       id: existing?.id ?? Date.now(),
-      folders: [...folders],
-      // Never update the date — it records when the scan was FIRST run.
       date: existing?.date ?? new Date().toISOString(),
-      // Never update duration once set — it records how long the FIRST real scan took.
-      durationMs: existing?.durationMs ?? durationMs ?? null,
-      duplicates,
-      imageCount,
+      durationMs: existing?.durationMs > 0 && !isPartialScan(existing) ? existing.durationMs : durationMs,
+      partialProgress,
+      duplicates: groups.length,
+      imageCount: groups.reduce((count, group) => count + group.entries.length, 0),
       fingerprint: fingerprint ?? null,
-      groups: groups ?? [],
-      threshold: threshold ?? 90,
-      fastMode: fastMode ?? false,
-      crossDatePhash: crossDatePhash ?? true,
+      groups,
+      failedFiles,
     }
 
-    this._upsert(match, entry)
-    await this._save()
-    return entry.id
+    if (partialProgress) {
+      this._upsert(e => e.id === entry.id, entry)
+      await this._save()
+    } else {
+      await this.saveCompleted(entry)
+    }
+    return entry
   },
 
   extraActions: {
-    // Returns cached groups only if folders, fingerprint, threshold, fastMode AND crossDatePhash all match.
+    async saveCompleted(entry) {
+      const key = entryCacheKey(entry)
+      const superseded = this.entries.filter(e => e.id !== entry.id && entryCacheKey(e) === key)
+      if (!superseded.length && this.entries.includes(entry)) return
+      for (const old of superseded) {
+        delete this.folderStatus[old.id]
+        delete this.missingFolders[old.id]
+      }
+      this.entries = this.entries.filter(e => !superseded.includes(e))
+      this._upsert(e => e.id === entry.id, entry)
+      await this._save()
+    },
+
+    // A new scan can reuse a complete result, including one with zero matches.
     getCached(folders, fingerprint, threshold, fastMode, crossDatePhash) {
       const key = cacheKey(folders, threshold, fastMode, crossDatePhash)
-      const entry = this.entries.find(e => entryCacheKey(e) === key)
-      if (!entry || !entry.fingerprint || !entry.groups?.length) return null
-      if (entry.fingerprint !== fingerprint) return null
-      return entry.groups
+      if (!fingerprint) return null
+      return this.entries.find(e => entryCacheKey(e) === key && e.fingerprint === fingerprint &&
+        hasSavedResults(e) && !e.failedFiles?.length) ?? null
     },
   },
 })

@@ -168,8 +168,7 @@ onMounted(() => {
   setTimeout(loadCacheSize, 1500)
 })
 
-// Duplicate scan
-watch(() => store.scanDone,  (done)     => { if (done)      loadCacheSize() })
+// A duplicate scan can grow the caches. Opening a saved result doesn't.
 watch(() => store.scanning,  (scanning) => { if (!scanning) loadCacheSize() })
 // Metadata scan
 watch(() => meta.scanDone,   (done)     => { if (done)      loadCacheSize() })

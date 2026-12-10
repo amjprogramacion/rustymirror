@@ -22,7 +22,7 @@ import { load } from '@tauri-apps/plugin-store'
 import { logger } from '../utils/logger'
 import { errorMessage } from '../utils/errors'
 import { fileName, fileExt } from '../utils/formatters'
-import { useDuplicatesHistoryStore } from './duplicatesHistory'
+import { isPartialScan, useDuplicatesHistoryStore } from './duplicatesHistory'
 import { useMetadataStore } from './metadata'
 import { useSettings } from '../composables/useSettings'
 import { useThumbnailStore } from './thumbnails'
@@ -70,12 +70,6 @@ export const useDuplicatesStore = defineStore('duplicates', {
     // Set after each completed scan; used by Sidebar to highlight the active entry.
     activeHistoryEntryId: null,
     fingerprinting: false,
-    // When set (by loadFromHistory), overrides the localStorage fast mode setting
-    // for exactly one scan. Consumed and reset to null at the start of startScan.
-    fastModeOverride: null,
-    // When set (by loadFromHistory), overrides the localStorage cross-date phash setting
-    // for exactly one scan. Consumed and reset to null at the start of startScan.
-    crossDatePhashOverride: null,
     // Retention rule: which copy to treat as the original in each group.
     // Serialises as { kind: 'highestResolution' | 'oldestDate' | 'newestDate' |
     //                 'highestSharpness' | 'filenamePattern', pattern?: string }
@@ -313,8 +307,8 @@ export const useDuplicatesStore = defineStore('duplicates', {
       this.selected = new Set()
     },
 
-    async startScan() {
-      this.scanning = true
+    resetScanResults() {
+      this.activeHistoryEntryId = null
       this.scanDone = false
       this.groups = []
       this.showReviewed = false
@@ -324,97 +318,131 @@ export const useDuplicatesStore = defineStore('duplicates', {
       this.dupSortBy = 'group'
       this.dupSortDir = 'desc'
       this.selected = new Set()
+      this.multiSelect = false
       this.searchQuery = ''
-      useThumbnailStore().clearCache()
-      this.networkFolders = new Set()
+      this.lightbox = null
+      const panel = usePanelStore()
+      if (!panel.activePanel?.dirty && !panel.activePanel?.saving) panel.closePanel()
       this.error = null
-      this.progress = { scanned: 0, total: 0 }
+    },
+
+    async showScanResults(entry) {
+      this.groups = entry.groups
+      this.failedFiles = entry.failedFiles ?? []
+      this.activeHistoryEntryId = entry.id
+      this.scanDone = true
+      // Classify only the roots, after publishing the saved groups. A slow or
+      // disconnected drive must not hold up the history view.
+      const folders = entry.folders
+      try {
+        const checks = await Promise.all(folders.map(path => invoke('is_network_path', { path })))
+        if (this.activeHistoryEntryId !== entry.id) return
+        const networkFolders = folders.filter((_, i) => checks[i])
+        this.setNetworkFolders(networkFolders)
+        useThumbnailStore().setNetworkFolders(networkFolders)
+      } catch { /* ignore */ }
+    },
+
+    loadFromHistory(entry) {
+      if (this.scanning) return
+      this.folders = [...entry.folders]
+      this.similarityThreshold = entry.threshold ?? 90
+      if (isPartialScan(entry)) return this.startScan(entry)
+      if (this.scanDone && this.activeHistoryEntryId === entry.id) return
+
+      this.resetScanResults()
+      if (!Array.isArray(entry.groups) || (entry.groups.length === 0 && entry.duplicates > 0)) {
+        this.error = 'No group results were saved for this scan.'
+        return
+      }
+      this.showScanResults(entry)
+    },
+
+    async startScan(resumeEntry = null) {
+      if (this.scanning) return
+      const folders = [...this.folders]
+      const threshold = this.similarityThreshold
+      const settings = useSettings()
+      const fastMode = resumeEntry ? resumeEntry.fastMode ?? false : settings.fastMode.value
+      const crossDatePhash = resumeEntry ? resumeEntry.crossDatePhash ?? true : settings.crossDatePhash.value
+      if (resumeEntry?.retentionRule) this.retentionRule = resumeEntry.retentionRule
+      const options = { folders, threshold, fastMode, crossDatePhash, retentionRule: this.retentionRule }
+      const history = useDuplicatesHistoryStore()
+      this.scanning = true
+      this.resetScanResults()
+      useThumbnailStore().clearCache()
+      this.progress = resumeEntry?.partialProgress ?? { scanned: 0, total: 0 }
+      this.scanLabel = resumeEntry ? 'Resuming scan…' : ''
       this.analyzeProgress = { analyzed: 0, total: 0, phase: '' }
       this.scanStartTime = Date.now()
-      this._scanCancelled = false
       this._etaSamples = []
-      logger.info(`scan started — ${this.folders.length} folder(s): ${this.folders.join(', ')}`)
+      logger.info(`scan started — ${folders.length} folder(s): ${folders.join(', ')}`)
 
-      const unlisten = await listen('scan_progress', (event) => {
-        this.progress = event.payload
-        const now = Date.now()
-        this._etaSamples.push({ scanned: event.payload.scanned, time: now })
-        const cutoff = now - 10000
-        this._etaSamples = this._etaSamples.filter(s => s.time >= cutoff)
-      })
-      const unlistenAnalyze = await listen('analyze_progress', (event) => {
-        this.analyzeProgress = event.payload
-      })
-
+      let unlisten, unlistenAnalyze
+      let lastScanned = -1
       try {
-        const history = useDuplicatesHistoryStore()
-        const hammingThreshold = Math.round((100 - this.similarityThreshold) / 100 * 64)
-
-        // Resolve fastMode and crossDatePhash before the try block so they are visible
-        // in all branches below. Uses one-shot overrides set by loadFromHistory, or
-        // falls back to the current settings.
-        const settings = useSettings()
-        const fastMode = this.fastModeOverride !== null
-          ? this.fastModeOverride
-          : settings.fastMode.value
-        this.fastModeOverride = null
-        const crossDatePhash = this.crossDatePhashOverride !== null
-          ? this.crossDatePhashOverride
-          : settings.crossDatePhash.value
-        this.crossDatePhashOverride = null
+        unlisten = await listen('scan_progress', (event) => {
+          // Parallel workers can deliver events out of order. The first event
+          // replaces the saved count with this run's validated cache hits.
+          if (event.payload.scanned <= lastScanned) return
+          lastScanned = event.payload.scanned
+          this.progress = event.payload
+          if (!this.stopping) this.scanLabel = ''
+          const now = Date.now()
+          this._etaSamples.push({ scanned: event.payload.scanned, time: now })
+          const cutoff = now - 10000
+          this._etaSamples = this._etaSamples.filter(s => s.time >= cutoff)
+        })
+        unlistenAnalyze = await listen('analyze_progress', (event) => {
+          this.analyzeProgress = event.payload
+        })
+        const hammingThreshold = Math.round((100 - threshold) / 100 * 64)
 
         logger.info('computing directory fingerprint...')
-        let groups = null
         let fingerprint = null
-        let fromCache = false
+        let entry = null
         try {
-          this.fingerprinting = true
-          fingerprint = await invoke('directory_fingerprint', { paths: this.folders })
-          this.fingerprinting = false
-          logger.info(`fingerprint: ${fingerprint.slice(0, 12)}...`)
-          const cached = history.getCached(this.folders, fingerprint, this.similarityThreshold, fastMode, crossDatePhash)
-          if (cached) {
-            logger.info(`cache hit — skipping scan (${cached.length} groups)`)
-            groups = cached
-            fromCache = true
+          if (!this.stopping) {
+            this.fingerprinting = !resumeEntry
+            fingerprint = await invoke('directory_fingerprint', { paths: folders, prepareScan: true })
+            if (!resumeEntry && !this.stopping) entry = history.getCached(folders, fingerprint, threshold, fastMode, crossDatePhash)
           }
-        } catch (fpErr) {
-          logger.warn('fingerprint failed, proceeding with full scan')
+        } catch {
+          if (!this.stopping) logger.warn('fingerprint failed, proceeding with full scan')
+        } finally {
+          this.fingerprinting = false
         }
 
-        if (!groups) {
-          logger.info('invoking scan_directories...')
-          logger.info(`similarity threshold: ${this.similarityThreshold}% -> hamming ${hammingThreshold}`)
-          const result = await invoke('scan_directories', { paths: this.folders, hammingThreshold, crossDatePhash, fastMode, retentionRule: this.retentionRule })
-          groups = result.groups
-          this.failedFiles = result.failedFiles || []
-          logger.info(`scan returned ${groups?.length} groups, ${this.failedFiles.length} failed files`)
+        if (entry) {
+          await history.saveCompleted(entry)
+        } else {
+          const result = this.stopping
+            ? { partialProgress: this.progress }
+            : await invoke('scan_directories', {
+              paths: folders, hammingThreshold, crossDatePhash, fastMode,
+              retentionRule: options.retentionRule, prepared: fingerprint != null,
+            })
+          let partialProgress = result.partialProgress
+          const previous = resumeEntry?.partialProgress
+          // Stopping while validating the same library leaves its cached rows intact.
+          if (previous && partialProgress && lastScanned < 0 && fingerprint === resumeEntry.fingerprint &&
+              previous.total === partialProgress.total && previous.scanned > partialProgress.scanned) {
+            partialProgress = previous
+          }
+          const previousDuration = Math.max(0, resumeEntry?.durationMs ?? 0)
+          entry = await history.addEntry(options, {
+            groups: normalizeGroups(result.groups ?? []),
+            failedFiles: result.failedFiles,
+            partialProgress,
+            fingerprint: fingerprint ?? (this.stopping ? resumeEntry?.fingerprint : null),
+            durationMs: previousDuration + Date.now() - this.scanStartTime,
+          }, resumeEntry?.id)
+          if (isPartialScan(entry)) {
+            this.activeHistoryEntryId = entry.id
+            return
+          }
         }
-
-        logger.info(`scan complete: ${groups.length} group(s) found`)
-
-        // -1 = cancelled, null = cache hit (keep original), positive = real duration.
-        const durationMs = fromCache ? null
-          : this._scanCancelled ? -1
-          : this.scanStartTime ? Date.now() - this.scanStartTime
-          : null
-
-        if (!this._scanCancelled) {
-          groups = normalizeGroups(groups)
-          const imageCount = groups.reduce((n, g) => n + g.entries.length, 0)
-          const entryId = await history.addEntry(this.folders, groups.length, imageCount, groups, fingerprint, this.similarityThreshold, fastMode, crossDatePhash, durationMs)
-
-          this.groups = groups
-          this.scanDone = true
-          this.activeHistoryEntryId = entryId ?? null
-
-          try {
-            const checks = await Promise.all(this.folders.map(f => invoke('is_network_path', { path: f })))
-            const networkFolders = this.folders.filter((_, i) => checks[i])
-            this.setNetworkFolders(networkFolders)
-            useThumbnailStore().setNetworkFolders(networkFolders)
-          } catch { /* ignore */ }
-        }
+        this.showScanResults(entry)
       } catch (e) {
         logger.error('scan failed:', errorMessage(e))
         this.error = errorMessage(e)
@@ -424,14 +452,14 @@ export const useDuplicatesStore = defineStore('duplicates', {
         this.fingerprinting = false
         this.scanLabel = ''
         this.scanStartTime = null
-        unlisten()
-        unlistenAnalyze()
+        unlisten?.()
+        unlistenAnalyze?.()
       }
     },
 
     async stopScan() {
+      if (!this.scanning || this.stopping) return
       logger.warn('scan stopped by user')
-      this._scanCancelled = true
       this.stopping = true
       this.scanLabel = 'Stopping…'
       await invoke('stop_scan')
@@ -565,6 +593,8 @@ export const useDuplicatesStore = defineStore('duplicates', {
       if (histEntry) {
         histEntry.fingerprint = null
         histEntry.groups = this.groups
+        histEntry.duplicates = this.groups.length
+        histEntry.imageCount = this.groups.reduce((count, group) => count + group.entries.length, 0)
         await history._save()
       }
     },
