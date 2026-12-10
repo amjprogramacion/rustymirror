@@ -15,7 +15,7 @@
         <div class="mbp-left" v-if="!isBatch">
           <div class="mbp-thumb-wrap">
             <video
-              v-if="isVideo && !videoError"
+              v-if="isVideo(entry.path) && !videoError"
               :src="videoSrc"
               class="mbp-thumb mbp-video"
               preload="metadata"
@@ -34,14 +34,14 @@
           </div>
           <div class="mbp-file-info">
             <p class="mbp-filename" :title="entry.path">{{ fileName(entry.path) }}</p>
-            <p class="mbp-filepath" :title="entry.path">{{ folderPath(entry.path) }}</p>
+            <p class="mbp-filepath" :title="entry.path">Editing {{ selectionLabel }}<template v-if="folderPath(entry.path)"> · {{ folderPath(entry.path) }}</template></p>
           </div>
         </div>
         <!-- Batch mode: icon + count -->
         <div class="mbp-left" v-else>
           <div class="mbp-batch-icon">✦</div>
           <div class="mbp-file-info">
-            <p class="mbp-filename">Editing {{ panel.activePanel?.entries?.length }} images</p>
+            <p class="mbp-filename">Editing {{ selectionLabel }}</p>
             <p class="mbp-filepath">Batch EXIF edit</p>
           </div>
         </div>
@@ -223,8 +223,7 @@
               <button class="mbp-btn mbp-btn-ghost" @click="isBatch ? resetBatch() : resetEdit()" :disabled="panel.activePanel?.saving">Reset</button>
               <button class="mbp-btn mbp-btn-primary" @click="isBatch ? saveBatch() : save()" :disabled="panel.activePanel?.saving">
                 <span v-if="panel.activePanel?.saving">Saving…</span>
-                <span v-else-if="isBatch">Save to {{ panel.activePanel?.entries?.length }} images</span>
-                <span v-else>Save changes</span>
+                <span v-else>Save to {{ selectionLabel }}</span>
               </button>
             </div>
           </div>
@@ -266,7 +265,7 @@ import DeleteIcon from './DeleteIcon.vue'
 import SaveLocationModal from './SaveLocationModal.vue'
 import SelectChevron from './SelectChevron.vue'
 import '../styles/sidebar-shared.css'
-import { fileExt, fileName, folderPath } from '../utils/formatters'
+import { fileExt, fileName, folderPath, isVideo } from '../utils/formatters'
 import { useGpsEditor, parseCombinedGps } from '../composables/useGpsEditor'
 import PanelSectionFileCamera from './PanelSectionFileCamera.vue'
 import PanelSectionExposure   from './PanelSectionExposure.vue'
@@ -286,7 +285,6 @@ const panel     = usePanelStore()
 const thumbs    = useThumbnailStore()
 const metaStore = useMetadataStore()
 const HEIC      = new Set(['heic', 'heif'])
-const VIDEO_EXTS = new Set(['mp4', 'mov', 'avi', 'mpg', 'mpeg', 'mkv'])
 
 // ── Panel height resize ───────────────────────────────────────────────────────
 const MIN_HEIGHT = 200
@@ -338,6 +336,19 @@ function showNotification(type, message, duration = 2500) {
 
 // ── Batch / single mode ───────────────────────────────────────────────────────
 const isBatch = computed(() => panel.activePanel?.batch === true)
+const selectionLabel = computed(() => {
+  const selection = activePanel.value
+  if (!selection) return ''
+  const entries = selection.batch ? selection.entries : [selection.entry]
+  const count = entries.length
+  if (!count) return '0 files'
+
+  const firstIsVideo = isVideo(entries[0].path)
+  if (entries.some(entry => isVideo(entry.path) !== firstIsVideo)) return `${count} files`
+
+  const type = firstIsVideo ? 'video' : 'image'
+  return `${count} ${type}${count === 1 ? '' : 's'}`
+})
 
 // ── Batch: GPS helpers ────────────────────────────────────────────────────────
 function decimalToDms(decimal, type) {
@@ -508,6 +519,7 @@ async function saveBatch() {
       }
     }
   }
+  const savedSelectionLabel = selectionLabel.value
   showNotification('saving', 'Saving changes…', 0)
   await store.saveBatchMetadata({
     dateTimeOriginal: batchEdit.value.dateTimeOriginal || null,
@@ -524,7 +536,7 @@ async function saveBatch() {
   if (panel.activePanel?.error) {
     showNotification('error', panel.activePanel.error, 4000)
   } else {
-    showNotification('success', `Saved to ${panel.activePanel?.entries?.length ?? ''} images`)
+    showNotification('success', `Saved to ${savedSelectionLabel}`)
   }
 }
 
@@ -678,6 +690,7 @@ async function save() {
       model = split.model || null
     }
   }
+  const savedSelectionLabel = selectionLabel.value
   showNotification('saving', 'Saving changes…', 0)
   await store.saveMetadata({
     dateTimeOriginal: edit.value.dateTimeOriginal || null,
@@ -694,7 +707,7 @@ async function save() {
   if (panel.activePanel?.error) {
     showNotification('error', panel.activePanel.error, 4000)
   } else {
-    showNotification('success', 'Saved successfully')
+    showNotification('success', `Saved to ${savedSelectionLabel}`)
   }
 }
 
@@ -702,19 +715,13 @@ async function save() {
 const thumbSrc = computed(() => {
   const p = entry.value?.path
   if (!p) return null
-  const ext = fileExt(p)
-  if (VIDEO_EXTS.has(ext)) return null
-  if (HEIC.has(ext)) {
+  if (isVideo(p)) return null
+  if (HEIC.has(fileExt(p))) {
     return thumbs.thumbCache[p] && thumbs.thumbCache[p] !== '__error__'
       ? thumbs.thumbCache[p]
       : null
   }
   return thumbs.directSrcCache[p] ?? convertFileSrc(p)
-})
-
-const isVideo = computed(() => {
-  const p = entry.value?.path
-  return p ? VIDEO_EXTS.has(fileExt(p)) : false
 })
 
 const videoError = ref(false)
