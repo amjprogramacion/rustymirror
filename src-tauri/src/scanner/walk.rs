@@ -1,5 +1,6 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use walkdir::WalkDir;
 
 pub static IMAGE_EXTENSIONS: &[&str] = &[
@@ -27,7 +28,7 @@ pub(crate) fn is_heic(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
-fn collect_paths(directories: &[PathBuf], filter: impl Fn(&std::path::Path) -> bool) -> Vec<PathBuf> {
+fn collect_paths(directories: &[PathBuf], filter: impl Fn(&Path) -> bool, stop: Option<&AtomicBool>) -> Vec<PathBuf> {
     let max_passes = if directories.iter().any(|dir| is_probably_network_path(dir)) {
         3
     } else {
@@ -37,9 +38,15 @@ fn collect_paths(directories: &[PathBuf], filter: impl Fn(&std::path::Path) -> b
     let mut all = HashSet::new();
     for pass in 0..max_passes {
         let before = all.len();
-        all.extend(single_pass(directories, &filter));
+        let files = directories.iter().flat_map(|dir| WalkDir::new(dir).follow_links(false))
+            .take_while(|_| !stop.is_some_and(|flag| flag.load(Ordering::Relaxed)))
+            .filter_map(Result::ok)
+            .filter(|e| e.file_type().is_file())
+            .map(|e| e.into_path())
+            .filter(|p| filter(p));
+        all.extend(files);
 
-        if pass > 0 && all.len() == before {
+        if stop.is_some_and(|flag| flag.load(Ordering::Relaxed)) || (pass > 0 && all.len() == before) {
             break;
         }
     }
@@ -48,21 +55,6 @@ fn collect_paths(directories: &[PathBuf], filter: impl Fn(&std::path::Path) -> b
 
     all.sort();
     all
-}
-
-fn single_pass(
-    directories: &[PathBuf],
-    filter: &impl Fn(&std::path::Path) -> bool,
-) -> HashSet<PathBuf> {
-    directories.iter().flat_map(|dir| {
-        WalkDir::new(dir)
-            .follow_links(false)
-            .into_iter()
-            .filter_map(|e| e.ok())
-            .filter(|e| e.file_type().is_file())
-            .map(|e| e.into_path())
-            .filter(|p| filter(p))
-    }).collect()
 }
 
 fn is_probably_network_path(path: &Path) -> bool {
@@ -97,10 +89,10 @@ fn is_probably_network_path(path: &Path) -> bool {
     }
 }
 
-pub fn collect_images(directories: &[PathBuf]) -> Vec<PathBuf> {
-    collect_paths(directories, is_image)
+pub fn collect_images(directories: &[PathBuf], stop: Option<&AtomicBool>) -> Vec<PathBuf> {
+    collect_paths(directories, is_image, stop)
 }
 
 pub fn collect_media(directories: &[PathBuf]) -> Vec<PathBuf> {
-    collect_paths(directories, |p| is_image(p) || is_video(p))
+    collect_paths(directories, |p| is_image(p) || is_video(p), None)
 }

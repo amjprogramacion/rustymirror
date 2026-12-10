@@ -160,6 +160,20 @@ pub struct ScanProgress {
     pub total: usize,
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanResult {
+    pub groups: Vec<DuplicateGroup>,
+    pub failed_files: Vec<FailedFile>,
+    pub partial_progress: Option<ScanProgress>,
+}
+
+impl ScanResult {
+    pub fn interrupted(scanned: usize, total: usize) -> Self {
+        Self { groups: vec![], failed_files: vec![], partial_progress: Some(ScanProgress { scanned, total }) }
+    }
+}
+
 /// Emitted during phase 4 (perceptual analysis)
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

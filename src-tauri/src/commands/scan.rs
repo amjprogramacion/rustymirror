@@ -3,8 +3,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::scanner::{apply_retention_rule, find_duplicates};
-use crate::types::{AnalyzeProgress, RetentionRule, ScanProgress};
-use super::{AppError, ScanResult, ScanState, MetaScanState, FileListCache, cache_data_dir, to_pathbuf_vec};
+use crate::types::{AnalyzeProgress, RetentionRule, ScanProgress, ScanResult};
+use super::{AppError, ScanState, MetaScanState, FileListCache, cache_data_dir, to_pathbuf_vec};
 
 #[tauri::command]
 pub async fn scan_directories(
@@ -13,12 +13,16 @@ pub async fn scan_directories(
     cross_date_phash: Option<bool>,
     fast_mode: Option<bool>,
     retention_rule: Option<RetentionRule>,
+    prepared: Option<bool>,
     app: AppHandle,
     scan_state: State<'_, ScanState>,
     file_list_cache: State<'_, FileListCache>,
 ) -> Result<ScanResult, AppError> {
-    let stop = Arc::new(AtomicBool::new(false));
-    *scan_state.0.lock().unwrap() = stop.clone();
+    let stop = {
+        let mut flag = scan_state.0.lock().unwrap();
+        if !prepared.unwrap_or(false) { *flag = Arc::new(AtomicBool::new(false)); }
+        flag.clone()
+    };
 
     let directories = to_pathbuf_vec(&paths);
     let app_clone  = app.clone();
@@ -89,10 +93,9 @@ pub async fn scan_directories(
 
     tracing::debug!("spawn_blocking joined: {}", match &result { Ok(_) => "Ok", Err(_) => "JoinError" });
 
-    let (groups, failed_files) = result
+    result
         .map_err(|e| { tracing::debug!("JoinError: {}", e); AppError::from(e) })?
-        .map_err(|e| { tracing::debug!("ScanError: {}", e); AppError::Scan { message: e.to_string() } })?;
-    Ok(ScanResult { groups, failed_files })
+        .map_err(|e| { tracing::debug!("ScanError: {}", e); AppError::Scan { message: e.to_string() } })
 }
 
 /// Re-apply a retention rule to an existing set of groups without a full rescan.
@@ -121,18 +124,36 @@ pub fn stop_meta_scan(meta_scan_state: State<'_, MetaScanState>) {
 /// sizes and modification times. If nothing has changed since the last scan,
 /// this hash will be identical — allowing the frontend to serve cached results.
 #[tauri::command]
-pub fn directory_fingerprint(
+pub async fn directory_fingerprint(
     paths: Vec<String>,
+    prepare_scan: Option<bool>,
+    scan_state: State<'_, ScanState>,
     file_list_cache: State<'_, FileListCache>,
 ) -> Result<String, AppError> {
+    // Share one stop flag from enumeration through hashing. A Stop received
+    // between the two commands must still apply when the worker starts.
+    let stop = prepare_scan.unwrap_or(false).then(|| {
+        let flag = Arc::new(AtomicBool::new(false));
+        *scan_state.0.lock().unwrap() = flag.clone();
+        flag
+    });
+    let directories = to_pathbuf_vec(&paths);
+    let (fingerprint, image_paths) = tokio::task::spawn_blocking(move || fingerprint_images(&directories, stop.as_deref()))
+        .await?.ok_or_else(|| AppError::Scan { message: "Scan stopped".into() })?;
+    *file_list_cache.0.lock().unwrap() = Some((paths, image_paths));
+    Ok(fingerprint)
+}
+
+fn fingerprint_images(directories: &[std::path::PathBuf], stop: Option<&AtomicBool>) -> Option<(String, Vec<std::path::PathBuf>)> {
     use std::collections::BTreeMap;
 
-    let directories = to_pathbuf_vec(&paths);
-    let image_paths = crate::scanner::collect_images(&directories);
+    let image_paths = crate::scanner::collect_images(directories, stop);
+    if stop.is_some_and(|flag| flag.load(Ordering::Relaxed)) { return None; }
 
     // BTreeMap keeps keys sorted — deterministic regardless of OS walk order
     let mut map: BTreeMap<String, (u64, u64)> = BTreeMap::new();
     for p in &image_paths {
+        if stop.is_some_and(|flag| flag.load(Ordering::Relaxed)) { return None; }
         if let Ok(meta) = std::fs::metadata(p) {
             let modified = meta.modified().ok()
                 .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
@@ -159,8 +180,5 @@ pub fn directory_fingerprint(
         tracing::debug!("  newest: {} (mtime={})", path, mtime);
     }
 
-    // Store the enumerated file list so scan_directories can reuse it.
-    *file_list_cache.0.lock().unwrap() = Some((paths, image_paths));
-
-    Ok(fingerprint)
+    Some((fingerprint, image_paths))
 }
