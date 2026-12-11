@@ -32,23 +32,22 @@ export const usePanelStore = defineStore('panel', {
     },
     openBatchPanel(entries) {
       this.activePanel = { batch: true, entries, allMetadata: null, loading: true, saving: false, error: null, dirty: false }
-      Promise.resolve().then(() => this._fetchBatchMetadata(entries))
+      const batch = this.activePanel
+      Promise.resolve().then(() => this._fetchBatchMetadata(batch))
     },
-    async _fetchBatchMetadata(entries) {
+    async _fetchBatchMetadata(batch) {
       try {
-        const allMetadata = await Promise.all(entries.map(e => invoke('read_metadata', { path: e.path })))
-        if (this.activePanel?.batch) {
-          this.activePanel = { ...this.activePanel, allMetadata, loading: false }
-        }
+        const allMetadata = await Promise.all(batch.entries.map(e => invoke('read_metadata', { path: e.path })))
+        batch.allMetadata = allMetadata
         const metaStore = useMetadataStore()
         for (const metadata of allMetadata) {
           const device = [metadata.make, metadata.model].filter(Boolean).join(' ')
           if (device) metaStore.saveDiscoveredDevice(device)
         }
       } catch (e) {
-        if (this.activePanel?.batch) {
-          this.activePanel = { ...this.activePanel, loading: false, error: errorMessage(e) }
-        }
+        batch.error = errorMessage(e)
+      } finally {
+        batch.loading = false
       }
     },
     closePanel() {

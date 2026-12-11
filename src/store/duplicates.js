@@ -501,44 +501,62 @@ export const useDuplicatesStore = defineStore('duplicates', {
       }
     },
     async saveMetadata(update) {
-      const panel = usePanelStore()
-      if (!panel.activePanel) return
-      panel.activePanel = { ...panel.activePanel, saving: true, error: null }
+      const active = usePanelStore().activePanel
+      if (!active) return
+      active.saving = true
+      active.error = null
       try {
-        const path = panel.activePanel.entry.path
+        const path = active.entry.path
         await invoke('write_metadata', { path, update })
         const metadata = await invoke('read_metadata', { path })
-        panel.activePanel = { ...panel.activePanel, metadata, saving: false, dirty: false }
+        active.metadata = metadata
+        active.dirty = false
         useMetadataStore().updateEntryFromMetadata(path, metadata)
         this.updateGroupEntry(path, metadata)
       } catch (e) {
-        panel.activePanel = { ...panel.activePanel, saving: false, error: errorMessage(e) }
+        active.error = errorMessage(e)
+      } finally {
+        active.saving = false
       }
+      return active.error
     },
     async saveBatchMetadata(update) {
-      const panel = usePanelStore()
-      if (!panel.activePanel?.batch) return
-      panel.activePanel = { ...panel.activePanel, saving: true, error: null }
+      const active = usePanelStore().activePanel
+      if (!active?.batch) return
+      active.saving = true
+      active.error = null
       try {
-        const paths = panel.activePanel.entries.map(e => e.path)
+        const paths = active.entries.map(e => e.path)
         // Single backend call writes every file in one exiftool process —
         // avoids the concurrent-write storm that failed intermittently on NAS.
-        const failed = await invoke('batch_write_metadata', { paths, update })
-        const allMetadata = await Promise.all(panel.activePanel.entries.map(e => invoke('read_metadata', { path: e.path })))
-        if (panel.activePanel) {
-          const error = failed?.length
-            ? `No se pudieron actualizar ${failed.length} de ${paths.length} archivos`
-            : null
-          panel.activePanel = { ...panel.activePanel, allMetadata, saving: false, dirty: false, error }
-          const metaStore = useMetadataStore()
-          panel.activePanel.entries.forEach((e, i) => {
-            metaStore.updateEntryFromMetadata(e.path, allMetadata[i])
-            this.updateGroupEntry(e.path, allMetadata[i])
-          })
+        const failed = new Set(await invoke('batch_write_metadata', { paths, update }))
+        const written = paths.filter(path => !failed.has(path))
+        const reads = await Promise.allSettled(written.map(path => invoke('read_metadata', { path })))
+        const metaStore = useMetadataStore()
+        const allMetadata = []
+        reads.forEach((read, i) => {
+          if (read.status === 'rejected') {
+            active.error ??= errorMessage(read.reason)
+            return
+          }
+          const path = written[i]
+          metaStore.updateEntryFromMetadata(path, read.value)
+          this.updateGroupEntry(path, read.value)
+          allMetadata.push(read.value)
+        })
+        if (failed.size) {
+          active.error = `Could not update ${failed.size} of ${paths.length} files.`
+        }
+        if (!active.error) {
+          active.allMetadata = allMetadata
+          active.dirty = false
         }
       } catch (e) {
-        if (panel.activePanel) panel.activePanel = { ...panel.activePanel, saving: false, error: errorMessage(e) }
+        active.error = errorMessage(e)
+      } finally {
+        active.saving = false
       }
+      return active.error
     },
     lightboxNext() {
       if (!this.lightbox) return

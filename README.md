@@ -20,6 +20,8 @@ Review the selection before confirming deletion. Local files go to the system tr
 
 Browse photos and videos by filename, date, location, saved location, or device. Open a file to inspect its camera and exposure details, or use **Multi-select → Edit EXIF** to change several files together. Editable fields include capture time, device, GPS coordinates, description, artist, and copyright. You can copy coordinates between files or save a named location for reuse. Place-name lookup sends coordinates to OpenStreetMap’s Nominatim service.
 
+Drag from an empty space in the grid to select the cards the rectangle touches. Hold **Ctrl** (⌘ on macOS) to add to your selection. After a metadata edit, files that fall outside the active filters are deselected.
+
 The cards, date sort, and date filters use the capture date when available, then the file’s modification date. **Without date** shows files for which both dates are missing or unusable. Turning it on clears and disables both date inputs. Turning it off restores the range you had selected.
 
 ### File organizer

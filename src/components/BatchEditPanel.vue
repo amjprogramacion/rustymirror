@@ -233,21 +233,20 @@
 
       </div>
 
-      <!-- Save notification (centered) -->
-      <Teleport to="body">
-        <Transition name="mbp-notify">
-          <div v-if="notification" class="mbp-notify-overlay" @click="notification.type !== 'saving' && (notification = null)">
-            <div class="mbp-notify-card" :class="`mbp-notify--${notification.type}`" @click.stop>
-              <span v-if="notification.type === 'saving'" class="mbp-notify-spinner" />
-              <span v-else class="mbp-notify-icon">{{ notification.type === 'success' ? '✓' : '✕' }}</span>
-              <span class="mbp-notify-msg">{{ notification.message }}</span>
-            </div>
-          </div>
-        </Transition>
-      </Teleport>
-
     </div>
   </Transition>
+
+  <Teleport to="body">
+    <Transition name="mbp-notify">
+      <div v-if="notification" class="mbp-notify-overlay" @click="notification.type !== 'saving' && (notification = null)">
+        <div class="mbp-notify-card" :class="`mbp-notify--${notification.type}`" @click.stop>
+          <span v-if="notification.type === 'saving'" class="mbp-notify-spinner" />
+          <span v-else class="mbp-notify-icon">{{ notification.type === 'success' ? '✓' : '✕' }}</span>
+          <span class="mbp-notify-msg">{{ notification.message }}</span>
+        </div>
+      </div>
+    </Transition>
+  </Teleport>
 </template>
 
 <script setup>
@@ -521,7 +520,7 @@ async function saveBatch() {
   }
   const savedSelectionLabel = selectionLabel.value
   showNotification('saving', 'Saving changes…', 0)
-  await store.saveBatchMetadata({
+  const error = await store.saveBatchMetadata({
     dateTimeOriginal: batchEdit.value.dateTimeOriginal || null,
     imageDescription: batchEdit.value.imageDescription || null,
     artist:           batchEdit.value.artist           || null,
@@ -533,8 +532,8 @@ async function saveBatch() {
     model:        devModel,
     deleteDevice: devDelete,
   })
-  if (panel.activePanel?.error) {
-    showNotification('error', panel.activePanel.error, 4000)
+  if (error) {
+    showNotification('error', error, 4000)
   } else {
     showNotification('success', `Saved to ${savedSelectionLabel}`)
   }
@@ -692,7 +691,7 @@ async function save() {
   }
   const savedSelectionLabel = selectionLabel.value
   showNotification('saving', 'Saving changes…', 0)
-  await store.saveMetadata({
+  const error = await store.saveMetadata({
     dateTimeOriginal: edit.value.dateTimeOriginal || null,
     imageDescription: edit.value.imageDescription || null,
     artist:           edit.value.artist || null,
@@ -704,8 +703,8 @@ async function save() {
     model,
     deleteDevice,
   })
-  if (panel.activePanel?.error) {
-    showNotification('error', panel.activePanel.error, 4000)
+  if (error) {
+    showNotification('error', error, 4000)
   } else {
     showNotification('success', `Saved to ${savedSelectionLabel}`)
   }

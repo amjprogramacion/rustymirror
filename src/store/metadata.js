@@ -139,7 +139,7 @@ export const useMetadataStore = defineStore('metadata', {
         a.localeCompare(b, undefined, { sensitivity: 'base', numeric: true }))
     },
 
-    filteredImages(state) {
+    matchesFilters(state) {
       const fileType = state.filterFileType
       const q       = state.searchQuery.trim().toLowerCase()
       const from    = state.filterDateFrom
@@ -148,7 +148,7 @@ export const useMetadataStore = defineStore('metadata', {
       const custLoc = state.filterCustomLocation
       const dev     = state.filterDevice
 
-      let list = state.images.filter(e => {
+      return e => {
         if (fileType && (isVideo(e.path) ? 'video' : 'image') !== fileType) return false
         // Search query
         if (q) {
@@ -177,8 +177,11 @@ export const useMetadataStore = defineStore('metadata', {
           if (e.device) return false
         } else if (dev && (e.device ?? '') !== dev) return false
         return true
-      })
+      }
+    },
 
+    filteredImages(state) {
+      const list = state.images.filter(this.matchesFilters)
       const dir = state.sortDir === 'asc' ? 1 : -1
       const collator = new Intl.Collator(undefined, { sensitivity: 'base', numeric: true })
 
@@ -258,12 +261,14 @@ export const useMetadataStore = defineStore('metadata', {
         gpsLongitude: lon,
         device,
       }
+      const updated = this.images[idx]
       // Keep the location filter/sort in sync with the just-saved GPS.
       if (lat == null || lon == null) {
         this.locationNames[path] = ''   // GPS removed → no location name
       } else {
-        this.geocodeSingle(path)        // GPS set/changed → refresh name (cache hit instant, else background)
+        this.geocodeSingle(updated)
       }
+      this.deselectIfFilteredOut(updated)
 
       // Persist the edit into the active history snapshot so reloading that
       // entry reflects it (otherwise the stale pre-edit snapshot reappears).
@@ -276,27 +281,28 @@ export const useMetadataStore = defineStore('metadata', {
 
     // Reverse-geocode a single image's GPS into locationNames (used after a save).
     // Cache hits resolve instantly; misses do one background fetch (no rescan needed).
-    async geocodeSingle(path) {
-      const img = this.images.find(e => e.path === path)
-      if (!img || img.gpsLatitude == null || img.gpsLongitude == null) return
-      const lat = img.gpsLatitude, lon = img.gpsLongitude
+    async geocodeSingle(img) {
+      const { path, gpsLatitude: lat, gpsLongitude: lon } = img
       const key = `${lat.toFixed(2)},${lon.toFixed(2)}`
       const geoCache = await loadGeoCache()
-      if (key in geoCache) {
-        this.locationNames[path] = geoCache[key]
-        if (geoCache[key]) this.saveDiscoveredLocation(geoCache[key])
-        return
-      }
-      try {
-        const name = await reverseGeocode(lat, lon)
-        this.locationNames[path] = name
-        if (name) this.saveDiscoveredLocation(name)
+      let name = geoCache[key]
+      if (!(key in geoCache)) {
+        try { name = await reverseGeocode(lat, lon) } catch { return }
         geoCache[key] = name
         const stats = geoCacheStats(geoCache)
         this.geoCacheCount = stats.count
         this.geoCacheBytes = stats.bytes
-        await saveGeoCache(geoCache)
-      } catch { /* leave name unset; filter still works via gpsLatitude */ }
+        saveGeoCache(geoCache)
+      }
+      // A newer save or scan may have replaced this entry during the lookup.
+      if (!this.images.includes(img)) return
+      this.locationNames[path] = name
+      if (name) this.saveDiscoveredLocation(name)
+      this.deselectIfFilteredOut(img)
+    },
+
+    deselectIfFilteredOut(entry) {
+      if (this.selected.has(entry.path) && !this.matchesFilters(entry)) this.selected.delete(entry.path)
     },
 
     // Clipboard for GPS location, shared across the panel so a copied location

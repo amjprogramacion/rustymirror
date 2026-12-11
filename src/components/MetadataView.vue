@@ -43,7 +43,7 @@
         @click="confirmDelete"
       >
         Delete selected
-        <span class="badge" v-if="meta.selectedCount > 0">{{ meta.selectedCount }}</span>
+        <span class="badge" v-if="highlighted.size">{{ highlighted.size }}</span>
       </button>
 
       <MediaInfoBar
@@ -54,14 +54,16 @@
         :image-exts="mediaStats.imageExts"
         :video-exts="mediaStats.videoExts"
       />
-      <span class="image-count" v-if="meta.selectedCount > 0">· {{ meta.selectedCount }} selected</span>
+      <span class="image-count" v-if="highlighted.size">· {{ highlighted.size }} selected</span>
 
       <!-- Search -->
       <SearchInput v-model="meta.searchQuery" />
     </div>
 
     <!-- Grid -->
-    <div class="grid-scroll" ref="gridEl" @scroll="onScroll" :style="panel.activePanel ? { paddingBottom: (panel.panelHeight + 16) + 'px' } : {}">
+    <div class="grid-scroll" ref="gridEl" @scroll="onScroll"
+         @pointerdown="area.start" @lostpointercapture="area.cancelPointer"
+         :style="panel.activePanel ? { paddingBottom: (panel.panelHeight + 16) + 'px' } : {}">
       <div v-if="meta.filteredImages.length === 0" class="no-results">
         <template v-if="meta.searchQuery">
           No files match <em>"{{ meta.searchQuery }}"</em>.
@@ -74,7 +76,7 @@
           v-for="entry in visibleImages"
           :key="entry.path"
           class="card"
-          :class="{ selected: meta.selected.has(entry.path), focused: !panel.activePanel?.batch && panel.activePanel?.entry?.path === entry.path && !meta.selected.has(entry.path) }"
+          :class="{ selected: highlighted.has(entry.path), focused: !panel.activePanel?.batch && panel.activePanel?.entry?.path === entry.path && !highlighted.has(entry.path) }"
           :tabindex="0"
           @click="onCardClick(entry)"
         >
@@ -105,7 +107,7 @@
             <div v-else class="thumb-placeholder">
               <span class="thumb-loading" />
             </div>
-            <div class="selected-overlay" v-if="meta.selected.has(entry.path)">
+            <div class="selected-overlay" v-if="highlighted.has(entry.path)">
               <span class="checkmark">&#10003;</span>
             </div>
           </div>
@@ -124,7 +126,7 @@
               <label v-if="!meta.multiSelect" class="card-checkbox" @click.stop>
                 <input
                   type="checkbox"
-                  :checked="meta.selected.has(entry.path)"
+                  :checked="highlighted.has(entry.path)"
                   @change="meta.toggleSelected(entry.path)"
                 />
               </label>
@@ -132,6 +134,7 @@
           </div>
         </div>
       </div>
+      <div v-if="rectangle" class="selection-rectangle" :style="rectangle" aria-hidden="true" />
     </div>
   </template>
 
@@ -257,6 +260,7 @@ import { useMetadataStore } from '../store/metadata'
 import { usePanelStore } from '../store/panel'
 import { useThumbnailStore } from '../store/thumbnails'
 import { useSettings } from '../composables/useSettings'
+import { useAreaSelection } from '../composables/useAreaSelection'
 import { fileExt, fileName, formatSize, formatDate, isVideo, metadataDate, computeMediaStats } from '../utils/formatters'
 import { errorMessage } from '../utils/errors'
 import BatchEditPanel from './BatchEditPanel.vue'
@@ -288,6 +292,9 @@ const scrollTop  = ref(0)
 const viewportH  = ref(0)
 const rowHeight  = ref(0)
 const columns    = ref(8)       // updated dynamically by measure()
+const area = useAreaSelection(gridEl, columns, meta, () => panel.activePanel ? panel.panelHeight : 0)
+const { rectangle } = area
+const highlighted = computed(() => area.preview.value ?? meta.selected)
 
 const totalRows = computed(() => Math.ceil(meta.filteredImages.length / columns.value))
 
@@ -320,6 +327,7 @@ const gridStyle = computed(() => ({
 
 let rafPending = false
 function onScroll() {
+  area.onScroll()
   if (rafPending) return
   rafPending = true
   requestAnimationFrame(() => {
@@ -344,7 +352,7 @@ function measure() {
   const card = el.querySelector('.card')
   if (card) {
     const gap = parseFloat(getComputedStyle(card.parentElement).rowGap) || 0
-    const h = card.offsetHeight + gap
+    const h = card.getBoundingClientRect().height + gap
     if (h > 0) rowHeight.value = h
   }
 }
@@ -391,7 +399,9 @@ function openBatchEdit() {
 }
 
 // Reactive key that changes whenever the selected set changes (add, remove, swap)
-const selectedKey = computed(() => {
+const selectedKey = computed(previous => {
+  // Apply selection changes together once the current save has finished.
+  if (panel.activePanel?.saving) return previous
   const arr = []
   meta.selected.forEach(p => arr.push(p))
   return arr.sort().join('|')
@@ -400,19 +410,24 @@ const selectedKey = computed(() => {
 // Keep the panel in sync with selection changes
 watch(selectedKey, () => {
   const active = panel.activePanel
-  if (!active || active.saving) return
+  if (!active) return
 
-  const count = meta.selectedCount
-  if (count === 0) {
+  const entries = meta.filteredImages.filter(e => meta.selected.has(e.path))
+  if (entries.length === 0) {
     if (active.batch) panel.closePanel()
-  } else if (count === 1) {
-    const entry = meta.filteredImages.find(e => meta.selected.has(e.path))
-    if (entry && active?.entry?.path !== entry.path) panel.openPanel(entry)
+  } else if (entries.length === 1) {
+    if (active.entry?.path !== entries[0].path) panel.openPanel(entries[0])
   } else {
-    const entries = meta.filteredImages.filter(e => meta.selected.has(e.path))
     panel.openBatchPanel(entries)
   }
 })
+
+// A card opened directly can be focused without being in the checkbox selection.
+watch(() => {
+  const active = panel.activePanel
+  return active?.entry && !active.saving && !active.dirty &&
+    !meta.filteredImages.some(e => e.path === active.entry.path)
+}, hidden => { if (hidden) panel.closePanel() })
 
 // Close the metadata panel on sort, filter, or new scan
 watch(() => [meta.sortBy, meta.sortDir], () => panel.closePanel())
@@ -610,9 +625,18 @@ async function doDelete() {
 
 /* ── Grid scroll ── */
 .grid-scroll {
+  position: relative;
   flex: 1;
   overflow-y: auto;
   padding: var(--space-4);
+}
+
+.selection-rectangle {
+  position: absolute;
+  z-index: 11;
+  pointer-events: none;
+  border: 1px solid var(--color-accent);
+  background: rgba(74, 144, 217, 0.18);
 }
 
 .no-results {
