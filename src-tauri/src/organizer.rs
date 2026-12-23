@@ -777,15 +777,45 @@ pub fn preview_files_ordered(
     process_files_with_order(&files, config, &exif_map, &stop, &on_progress)
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn execute_moves_individual_files_in_preview_order() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = [root.path().join("z.jpg"), root.path().join("a.jpg")];
+        for path in &paths {
+            std::fs::write(path, path.file_name().unwrap().as_encoded_bytes()).unwrap();
+        }
+        let config = OrganizerConfig {
+            output_directory: root.path().join("out").to_string_lossy().into_owned(),
+            folder_template: "photos".into(),
+            rename_template: "photo_{4hex_uid}".into(),
+            ..Default::default()
+        };
+        let stop = Arc::new(AtomicBool::new(false));
+        let preview = preview_files_ordered(&paths, &config, None, stop.clone(), |_| {});
+        assert_eq!(preview.len(), 2);
+        let summary = execute(&paths, &config, None, stop, |_| {});
+        assert_eq!((summary.total, summary.succeeded, summary.failed), (2, 2, 0));
+        for (src, action) in paths.iter().zip(preview) {
+            let dst = root.path().join("out/PHOTOS").join(action.new_filename);
+            assert!(!src.exists());
+            assert_eq!(std::fs::read(dst).unwrap(), src.file_name().unwrap().as_encoded_bytes());
+        }
+    }
+}
+
 pub fn execute(
-    directories: &[PathBuf],
+    paths: &[PathBuf],
     config: &OrganizerConfig,
     exiftool: Option<&Path>,
     stop: Arc<AtomicBool>,
     on_progress: impl Fn(OrganizerProgress),
 ) -> OrganizerSummary {
     ID_COUNTER.store(0, Ordering::Relaxed);
-    let files = collect_all_files(directories);
+    let files = collect_files_in_order(paths);
     let total = files.len();
     let mut succeeded = 0usize;
     let mut failed_paths: Vec<String> = Vec::new();
@@ -820,7 +850,7 @@ pub fn execute(
 }
 
 pub fn rewrite_metadata(
-    directories: &[PathBuf],
+    paths: &[PathBuf],
     config: &OrganizerConfig,
     exiftool: Option<&Path>,
     stop: Arc<AtomicBool>,
@@ -833,7 +863,7 @@ pub fn rewrite_metadata(
         };
     };
 
-    let files = collect_all_files(directories);
+    let files = collect_files_in_order(paths);
     let total = files.len();
     let mut succeeded = 0usize;
     let mut failed_paths: Vec<String> = Vec::new();

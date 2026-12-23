@@ -118,14 +118,15 @@
       <div v-if="org.lastSummary" class="modal-backdrop" @click.self="org.lastSummary = null">
         <div class="modal-box">
           <div class="modal-header">
-            <p class="modal-op">Operation complete</p>
-            <p class="modal-title" :class="org.lastSummary.failed ? 'modal-title--warn' : 'modal-title--ok'">
-              {{ org.lastSummary.failed ? `${org.lastSummary.failed} file(s) failed` : 'All files processed successfully' }}
+            <p class="modal-op">{{ unprocessed ? 'Operation incomplete' : 'Operation complete' }}</p>
+            <p class="modal-title" :class="summarySuccess ? 'modal-title--ok' : 'modal-title--warn'">
+              {{ summaryMessage }}
             </p>
           </div>
           <div class="result-stats">
-            <span class="result-stat result-ok">✓ {{ org.lastSummary.succeeded }} succeeded</span>
+            <span v-if="org.lastSummary.succeeded" class="result-stat result-ok">✓ {{ org.lastSummary.succeeded }} succeeded</span>
             <span v-if="org.lastSummary.failed" class="result-stat result-fail">✗ {{ org.lastSummary.failed }} failed</span>
+            <span v-if="unprocessed" class="result-stat">{{ unprocessed }} unprocessed</span>
             <span class="result-stat result-total">{{ org.lastSummary.total }} total</span>
           </div>
           <div v-if="org.lastSummary.failedPaths?.length" class="failed-list">
@@ -197,6 +198,18 @@ function runConfirmed() {
 }
 
 function normPath(p) { return p.replace(/\\/g, '/') }
+
+const unprocessed = computed(() => {
+  const summary = org.lastSummary
+  return summary ? Math.max(0, summary.total - summary.succeeded - summary.failed) : 0
+})
+const summarySuccess = computed(() => org.lastSummary?.total > 0 && org.lastSummary.succeeded === org.lastSummary.total)
+const summaryMessage = computed(() => {
+  if (summarySuccess.value) return 'All files processed successfully'
+  if (org.lastSummary?.failed) return `${org.lastSummary.failed} file(s) failed`
+  if (unprocessed.value) return 'Processing stopped'
+  return 'No files to process. Scan the folders again.'
+})
 
 const hasRenamePreview = computed(() => org.previewActions.length > 0)
 const hasDatePreview   = computed(() => org.previewDateActions.length > 0)
