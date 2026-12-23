@@ -16,6 +16,7 @@ function sortedGroupEntries(g) {
 function normalizeGroups(groups) {
   return groups.map(g => ({ ...g, entries: sortedGroupEntries(g) }))
 }
+import { runMetadataSave } from '../utils/metadataSave'
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { load } from '@tauri-apps/plugin-store'
@@ -501,62 +502,39 @@ export const useDuplicatesStore = defineStore('duplicates', {
       }
     },
     async saveMetadata(update) {
-      const active = usePanelStore().activePanel
-      if (!active) return
-      active.saving = true
-      active.error = null
-      try {
-        const path = active.entry.path
-        await invoke('write_metadata', { path, update })
-        const metadata = await invoke('read_metadata', { path })
-        active.metadata = metadata
-        active.dirty = false
-        useMetadataStore().updateEntryFromMetadata(path, metadata)
-        this.updateGroupEntry(path, metadata)
-      } catch (e) {
-        active.error = errorMessage(e)
-      } finally {
-        active.saving = false
+      const panel = usePanelStore()
+      const active = panel.activePanel
+      if (!active || panel.saveProgress) return { error: 'Cannot start another save.' }
+      const entries = active.batch ? active.entries : [active.entry]
+      panel.saveProgress = {
+        processed: 0, total: entries.length, selectionSize: entries.length, refreshing: false, saved: 0,
       }
-      return active.error
-    },
-    async saveBatchMetadata(update) {
-      const active = usePanelStore().activePanel
-      if (!active?.batch) return
       active.saving = true
       active.error = null
       try {
-        const paths = active.entries.map(e => e.path)
-        // Single backend call writes every file in one exiftool process —
-        // avoids the concurrent-write storm that failed intermittently on NAS.
-        const failed = new Set(await invoke('batch_write_metadata', { paths, update }))
-        const written = paths.filter(path => !failed.has(path))
-        const reads = await Promise.allSettled(written.map(path => invoke('read_metadata', { path })))
+        const { changes, message, error } = await runMetadataSave(
+          entries.map(entry => entry.path), update, panel.saveProgress,
+        )
         const metaStore = useMetadataStore()
-        const allMetadata = []
-        reads.forEach((read, i) => {
-          if (read.status === 'rejected') {
-            active.error ??= errorMessage(read.reason)
-            return
-          }
-          const path = written[i]
-          metaStore.updateEntryFromMetadata(path, read.value)
-          this.updateGroupEntry(path, read.value)
-          allMetadata.push(read.value)
-        })
-        if (failed.size) {
-          active.error = `Could not update ${failed.size} of ${paths.length} files.`
+        for (const [path, metadata] of changes) {
+          metaStore.updateEntryFromMetadata(path, metadata)
+          this.updateGroupEntry(path, metadata)
         }
-        if (!active.error) {
-          active.allMetadata = allMetadata
-          active.dirty = false
+        if (active.batch) {
+          active.allMetadata = entries.map((entry, i) => changes.get(entry.path) ?? active.allMetadata[i])
+        } else {
+          active.metadata = changes.get(active.entry.path) ?? { ...active.metadata }
         }
+        active.dirty = false
+        active.error = error
+        return { error, message }
       } catch (e) {
-        active.error = errorMessage(e)
+        // A failure to start saving must not hide the editor or discard the draft.
+        return { error: errorMessage(e) }
       } finally {
         active.saving = false
+        panel.saveProgress = null
       }
-      return active.error
     },
     lightboxNext() {
       if (!this.lightbox) return

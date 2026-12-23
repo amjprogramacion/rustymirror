@@ -460,7 +460,7 @@ async function save() {
       model = split.model || null
     }
   }
-  await store.saveMetadata({
+  const { error, message } = await store.saveMetadata({
     dateTimeOriginal: edit.value.dateTimeOriginal || null,
     ...detailChanges(edit.value, meta.value),
     gpsLatitude:      lat,
@@ -470,10 +470,10 @@ async function save() {
     model,
     deleteDevice,
   })
-  if (panel.activePanel?.error) {
-    showNotification('error', panel.activePanel.error, 4000)
+  if (error) {
+    showNotification('error', error, 4000)
   } else {
-    showNotification('success', 'Saved successfully')
+    showNotification('success', message || 'Saved successfully')
   }
 }
 

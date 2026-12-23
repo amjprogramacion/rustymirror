@@ -35,6 +35,13 @@ pub fn run() {
         .manage(ScanState(Mutex::new(Arc::new(AtomicBool::new(false)))))
         .manage(MetaScanState(Mutex::new(Arc::new(AtomicBool::new(false)))))
         .manage(OrganizerState(Mutex::new(Arc::new(AtomicBool::new(false)))))
+        .manage(commands::MetadataSaveState::default())
+        .on_page_load(|webview, payload| {
+            use tauri::Manager;
+            if webview.label() == "main" && matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
+                commands::metadata_page_started(webview.app_handle());
+            }
+        })
         .manage(FileListCache(Mutex::new(None)))
         .invoke_handler(tauri::generate_handler![
             commands::scan_directories,
@@ -56,7 +63,8 @@ pub fn run() {
             commands::is_debug_build,
             commands::read_metadata,
             commands::write_metadata,
-            commands::batch_write_metadata,
+            commands::start_metadata_save,
+            commands::finish_metadata_save,
             commands::scan_for_metadata,
             commands::stop_meta_scan,
             commands::preview_organize,

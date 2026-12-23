@@ -182,62 +182,124 @@ pub async fn read_metadata(
     .await?
 }
 
-/// Writes editable EXIF fields back to an image file and invalidates the
-/// SQLite cache entry so the next scan re-reads the updated metadata.
-#[tauri::command]
-pub async fn write_metadata(
-    path: String,
-    update: crate::types::MetadataUpdate,
-    app: tauri::AppHandle,
-) -> Result<(), AppError> {
-    let resource_dir = app
-        .path()
-        .resource_dir()
-        .map_err(|e| AppError::Metadata { path: path.clone(), message: e.to_string() })?;
-    let path_clone = path.clone();
-    tokio::task::spawn_blocking(move || {
-        crate::metadata::write_metadata(
-            std::path::Path::new(&path_clone),
-            &update,
-            &resource_dir,
-        )
-        .map_err(|e| AppError::Metadata { path: path_clone.clone(), message: e.to_string() })
-    })
-    .await??;
-
-    // Invalidate the SQLite cache entry so the next scan picks up the new date
-    evict_cache_for(&app, &[path]);
-
-    Ok(())
+#[derive(Default)]
+pub struct MetadataSaveState {
+    page: std::sync::atomic::AtomicU64,
+    session: std::sync::Mutex<SaveSession>,
 }
 
-/// Writes the same metadata `update` to many files in a single ExifTool
-/// invocation. Returns the paths that failed to update (empty = all written).
-///
-/// Used by the batch/multi-edit panel. Doing all files in one process avoids the
-/// concurrent-`CreateFile` storm that made writes fail intermittently on NAS
-/// shares when each file spawned its own exiftool process.
+#[derive(Default)]
+struct SaveSession {
+    page: u64,
+    job: Option<crate::metadata::MetadataSave>,
+}
+
+impl MetadataSaveState {
+    // A reloaded webview can no longer send finish_metadata_save. Wait for
+    // the current file, close its daemon, and leave all recovery files intact.
+    fn current(&self, evict: impl FnOnce(&[String])) -> std::sync::MutexGuard<'_, SaveSession> {
+        let mut session = self.session.lock().unwrap();
+        let page = self.page.load(Ordering::Acquire);
+        if session.page != page {
+            if let Some(job) = session.job.take() {
+                evict(&job.paths());
+            }
+            session.page = page;
+        }
+        session
+    }
+}
+
+pub fn metadata_page_started(app: &tauri::AppHandle) {
+    let app = app.clone();
+    app.state::<MetadataSaveState>().page.fetch_add(1, Ordering::AcqRel);
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<MetadataSaveState>();
+        drop(state.current(|paths| evict_cache_for(&app, paths)));
+    });
+}
+
+#[test]
+#[ignore = "requires ExifTool"]
+fn reload_releases_interrupted_save_without_losing_backups() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("photo.jpg");
+    image::RgbImage::new(8, 8).save(&path).unwrap();
+    let original = std::fs::read(&path).unwrap();
+    let path = path.to_str().unwrap();
+    let new_job = |artist: &str| {
+        let update = serde_json::from_value(serde_json::json!({"artist": artist})).unwrap();
+        crate::metadata::MetadataSave::new(update, std::path::Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap()
+    };
+    let state = MetadataSaveState::default();
+    let mut job = new_job("First");
+    job.write(path).unwrap();
+    state.current(|_| panic!()).job = Some(job);
+    assert!(state.current(|_| panic!()).job.is_some());
+    state.page.fetch_add(1, Ordering::AcqRel);
+    let mut evicted = Vec::new();
+    let mut session = state.current(|paths| evicted.extend_from_slice(paths));
+    assert_eq!(evicted, [path]);
+    assert!(session.job.is_none());
+    session.job = Some(new_job("Second"));
+    drop(session);
+    let mut job = state.current(|_| panic!()).job.take().unwrap();
+    job.write(path).unwrap();
+    assert!(job.finish(false).is_empty());
+    assert_eq!(std::fs::read(format!("{path}_original")).unwrap(), original);
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
+}
+
 #[tauri::command]
-pub async fn batch_write_metadata(
-    paths: Vec<String>,
+pub async fn start_metadata_save(
     update: crate::types::MetadataUpdate,
     app: tauri::AppHandle,
+) -> Result<String, AppError> {
+    let resources = app.path().resource_dir()?;
+    let page = app.state::<MetadataSaveState>().page.load(Ordering::Acquire);
+    tokio::task::spawn_blocking(move || {
+        let state = app.state::<MetadataSaveState>();
+        let mut session = state.current(|paths| evict_cache_for(&app, paths));
+        if session.page != page { return Err(AppError::Cancelled); }
+        if session.job.is_some() {
+            return Err(AppError::Internal { message: "Another save is in progress".into() });
+        }
+        let job = crate::metadata::MetadataSave::new(update, &resources)
+            .map_err(|e| AppError::Metadata { path: String::new(), message: e.to_string() })?;
+        let id = job.id.clone();
+        session.job = Some(job);
+        Ok(id)
+    }).await?
+}
+
+#[tauri::command]
+pub async fn write_metadata(
+    id: String,
+    path: String,
+    app: tauri::AppHandle,
+) -> Result<(), AppError> {
+    tokio::task::spawn_blocking(move || {
+        let state = app.state::<MetadataSaveState>();
+        let mut session = state.current(|paths| evict_cache_for(&app, paths));
+        let job = session.job.as_mut().filter(|j| j.id == id).ok_or(AppError::Cancelled)?;
+        job.write(&path).map_err(|e| AppError::Metadata { path, message: e.to_string() })
+    }).await?
+}
+
+#[tauri::command]
+pub async fn finish_metadata_save(
+    id: String,
+    revert: bool,
+    app: tauri::AppHandle,
 ) -> Result<Vec<String>, AppError> {
-    let resource_dir = app
-        .path()
-        .resource_dir()
-        .map_err(|e| AppError::Metadata { path: String::new(), message: e.to_string() })?;
-    let paths_clone = paths.clone();
-    let failed = tokio::task::spawn_blocking(move || {
-        let pbs = to_pathbuf_vec(&paths_clone);
-        crate::metadata::batch_write_metadata(&pbs, &update, &resource_dir)
-            .map_err(|e| AppError::Metadata { path: String::new(), message: e.to_string() })
-    })
-    .await??;
-
-    // Invalidate the SQLite cache for every written path so the next scan
-    // re-reads the updated metadata.
-    evict_cache_for(&app, &paths);
-
-    Ok(failed)
+    tokio::task::spawn_blocking(move || {
+        let state = app.state::<MetadataSaveState>();
+        let mut session = state.current(|paths| evict_cache_for(&app, paths));
+        if session.job.as_ref().map(|j| &j.id) != Some(&id) { return Err(AppError::Cancelled); }
+        let job = session.job.take().unwrap();
+        let paths = job.paths();
+        let errors = job.finish(revert);
+        evict_cache_for(&app, &paths);
+        Ok(errors)
+    }).await?
 }

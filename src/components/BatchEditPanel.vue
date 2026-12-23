@@ -238,10 +238,9 @@
 
   <Teleport to="body">
     <Transition name="mbp-notify">
-      <div v-if="notification" class="mbp-notify-overlay" @click="notification.type !== 'saving' && (notification = null)">
+      <div v-if="notification" class="mbp-notify-overlay" @click="notification = null">
         <div class="mbp-notify-card" :class="`mbp-notify--${notification.type}`" @click.stop>
-          <span v-if="notification.type === 'saving'" class="mbp-notify-spinner" />
-          <span v-else class="mbp-notify-icon">{{ notification.type === 'success' ? '✓' : '✕' }}</span>
+          <span class="mbp-notify-icon">{{ notification.type === 'success' ? '✓' : '✕' }}</span>
           <span class="mbp-notify-msg">{{ notification.message }}</span>
         </div>
       </div>
@@ -520,8 +519,7 @@ async function saveBatch() {
     }
   }
   const savedSelectionLabel = selectionLabel.value
-  showNotification('saving', 'Saving changes…', 0)
-  const error = await store.saveBatchMetadata({
+  const { error, message } = await store.saveMetadata({
     dateTimeOriginal: batchEdit.value.dateTimeOriginal || null,
     ...detailChanges(batchEdit.value, batchAgg.value),
     gpsLatitude:      lat,
@@ -534,7 +532,7 @@ async function saveBatch() {
   if (error) {
     showNotification('error', error, 4000)
   } else {
-    showNotification('success', `Saved to ${savedSelectionLabel}`)
+    showNotification('success', message || `Saved to ${savedSelectionLabel}`)
   }
 }
 
@@ -689,8 +687,7 @@ async function save() {
     }
   }
   const savedSelectionLabel = selectionLabel.value
-  showNotification('saving', 'Saving changes…', 0)
-  const error = await store.saveMetadata({
+  const { error, message } = await store.saveMetadata({
     dateTimeOriginal: edit.value.dateTimeOriginal || null,
     ...detailChanges(edit.value, meta.value),
     gpsLatitude:      lat,
@@ -703,7 +700,7 @@ async function save() {
   if (error) {
     showNotification('error', error, 4000)
   } else {
-    showNotification('success', `Saved to ${savedSelectionLabel}`)
+    showNotification('success', message || `Saved to ${savedSelectionLabel}`)
   }
 }
 
@@ -1222,17 +1219,6 @@ const hasExposureInfoBatch = computed(() => {
 }
 .mbp-notify--success { border-color: var(--color-success); color: var(--color-success); }
 .mbp-notify--error   { border-color: var(--color-danger);  color: var(--color-danger);  }
-.mbp-notify--saving  { border-color: var(--border-color);  color: var(--text-secondary); }
-
-.mbp-notify-spinner {
-  width: 16px;
-  height: 16px;
-  border: 2px solid rgba(255,255,255,0.15);
-  border-top-color: var(--color-accent);
-  border-radius: 50%;
-  animation: spin 0.7s linear infinite;
-  flex-shrink: 0;
-}
 
 .mbp-notify-enter-active,
 .mbp-notify-leave-active {

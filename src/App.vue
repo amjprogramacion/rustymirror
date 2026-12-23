@@ -10,10 +10,12 @@
   </div>
   <Lightbox />
   <UpdateToast />
+  <MetadataSaveProgress v-if="panel.saveProgress" :progress="panel.saveProgress" />
 </template>
 
 <script setup>
 import { onMounted, watch } from 'vue'
+import MetadataSaveProgress from './components/MetadataSaveProgress.vue'
 import ModeRail from './components/ModeRail.vue'
 import Sidebar from './components/Sidebar.vue'
 import DuplicatesView from './components/DuplicatesView.vue'

@@ -9,6 +9,7 @@ export const usePanelStore = defineStore('panel', {
     // Single: { entry, metadata, loading, saving, error, dirty }
     // Batch:  { batch: true, entries, allMetadata, loading, saving, error, dirty }
     activePanel: null,
+    saveProgress: null,
     panelHeight: 300,
   }),
   actions: {
