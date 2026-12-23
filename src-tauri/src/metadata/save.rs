@@ -22,23 +22,21 @@ struct Saved {
 pub struct MetadataSave {
     pub id: String,
     daemon: ExifToolDaemon,
-    update: MetadataUpdate,
     saved: Vec<Saved>,
 }
 
 impl MetadataSave {
-    pub fn new(update: MetadataUpdate, resources: &Path) -> Result<Self> {
+    pub fn new(resources: &Path) -> Result<Self> {
         let exe = find_exiftool(resources).ok_or_else(|| anyhow!("ExifTool not found"))?;
         Ok(Self {
             id: format!("{:032x}", rand::random::<u128>()),
             daemon: ExifToolDaemon::start(&exe)?,
-            update,
             saved: Vec::new(),
         })
     }
 
-    pub fn write(&mut self, path: &str) -> Result<()> {
-        let tags = build_write_tags(&self.update, is_video_format(Path::new(path)));
+    pub fn write(&mut self, path: &str, update: &MetadataUpdate) -> Result<()> {
+        let tags = build_write_tags(update, is_video_format(Path::new(path)));
         if tags.is_empty() {
             return Ok(());
         }
@@ -122,8 +120,8 @@ mod tests {
         let original = fs::read(&path).unwrap();
         fs::write(&backup, b"existing").unwrap();
         let update = serde_json::from_value(serde_json::json!({"artist":"Test"})).unwrap();
-        let mut job = MetadataSave::new(update, resources).unwrap();
-        job.write(path.to_str().unwrap()).unwrap();
+        let mut job = MetadataSave::new(resources).unwrap();
+        job.write(path.to_str().unwrap(), &update).unwrap();
         assert_ne!(fs::read(&path).unwrap(), original);
         assert!(job.finish(true).is_empty());
         assert_eq!(fs::read(&backup).unwrap(), b"existing");
@@ -131,8 +129,8 @@ mod tests {
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
         fs::remove_file(&backup).unwrap();
         let update = serde_json::from_value(serde_json::json!({"artist":"Test"})).unwrap();
-        let mut job = MetadataSave::new(update, resources).unwrap();
-        job.write(path.to_str().unwrap()).unwrap();
+        let mut job = MetadataSave::new(resources).unwrap();
+        job.write(path.to_str().unwrap(), &update).unwrap();
         fs::write(&path, b"external edit").unwrap();
         assert_eq!(job.finish(true).len(), 1);
         assert_eq!(fs::read(&path).unwrap(), b"external edit");
@@ -151,9 +149,9 @@ mod tests {
             }
             let original = fs::read(&paths[0]).unwrap();
             let update = serde_json::from_value(serde_json::json!({"artist":"Test"})).unwrap();
-            let mut job = MetadataSave::new(update, resources).unwrap();
+            let mut job = MetadataSave::new(resources).unwrap();
             for path in &paths[..2] {
-                job.write(path.to_str().unwrap()).unwrap();
+                job.write(path.to_str().unwrap(), &update).unwrap();
                 assert_ne!(fs::read(path).unwrap(), original);
             }
             assert!(job.finish(revert).is_empty());

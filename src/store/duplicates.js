@@ -17,6 +17,7 @@ function normalizeGroups(groups) {
   return groups.map(g => ({ ...g, entries: sortedGroupEntries(g) }))
 }
 import { runMetadataSave } from '../utils/metadataSave'
+import { batchChanges } from '../utils/metadataUpdate'
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { load } from '@tauri-apps/plugin-store'
@@ -506,15 +507,22 @@ export const useDuplicatesStore = defineStore('duplicates', {
       const active = panel.activePanel
       if (!active || panel.saveProgress) return { error: 'Cannot start another save.' }
       const entries = active.batch ? active.entries : [active.entry]
+      const pending = active.batch
+        ? batchChanges(entries, active.allMetadata, update)
+        : [{ path: active.entry.path, update }]
+      const skipped = entries.length - pending.length
+      if (!pending.length) {
+        active.dirty = false
+        active.allMetadata = [...active.allMetadata]
+        return { message: 'No changes needed. All files already match.' }
+      }
       panel.saveProgress = {
-        processed: 0, total: entries.length, selectionSize: entries.length, refreshing: false, saved: 0,
+        processed: 0, total: pending.length, selectionSize: pending.length, refreshing: false, saved: 0,
       }
       active.saving = true
       active.error = null
       try {
-        const { changes, message, error } = await runMetadataSave(
-          entries.map(entry => entry.path), update, panel.saveProgress,
-        )
+        const { changes, message, error } = await runMetadataSave(pending, panel.saveProgress)
         const metaStore = useMetadataStore()
         for (const [path, metadata] of changes) {
           metaStore.updateEntryFromMetadata(path, metadata)
@@ -527,7 +535,8 @@ export const useDuplicatesStore = defineStore('duplicates', {
         }
         active.dirty = false
         active.error = error
-        return { error, message }
+        const summary = skipped ? `Updated ${changes.size} · Skipped ${skipped} unchanged` : null
+        return { error, message: message ?? summary }
       } catch (e) {
         // A failure to start saving must not hide the editor or discard the draft.
         return { error: errorMessage(e) }

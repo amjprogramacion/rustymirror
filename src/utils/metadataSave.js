@@ -14,20 +14,20 @@ export function askToStop(progress) {
   })
 }
 
-export async function runMetadataSave(paths, update, progress) {
+export async function runMetadataSave(pending, progress) {
   const changes = new Map()
   const written = []
   const errors = []
   progress.inFlight = 1
-  const id = await invoke('start_metadata_save', { update })
+  const id = await invoke('start_metadata_save')
   progress.inFlight = 0
   try {
-    for (const path of paths) {
+    for (const { path, update } of pending) {
       if (progress.prompt) await progress.prompt
       if (progress.decision) break
       progress.inFlight++
       try {
-        await invoke('write_metadata', { id, path })
+        await invoke('write_metadata', { id, path, update })
         written.push(path)
         progress.saved++
       } catch (e) {

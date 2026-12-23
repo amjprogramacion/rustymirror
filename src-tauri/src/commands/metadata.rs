@@ -227,13 +227,11 @@ fn reload_releases_interrupted_save_without_losing_backups() {
     image::RgbImage::new(8, 8).save(&path).unwrap();
     let original = std::fs::read(&path).unwrap();
     let path = path.to_str().unwrap();
-    let new_job = |artist: &str| {
-        let update = serde_json::from_value(serde_json::json!({"artist": artist})).unwrap();
-        crate::metadata::MetadataSave::new(update, std::path::Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap()
-    };
+    let new_job = || crate::metadata::MetadataSave::new(std::path::Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap();
+    let update = |artist: &str| serde_json::from_value(serde_json::json!({"artist": artist})).unwrap();
     let state = MetadataSaveState::default();
-    let mut job = new_job("First");
-    job.write(path).unwrap();
+    let mut job = new_job();
+    job.write(path, &update("First")).unwrap();
     state.current(|_| panic!()).job = Some(job);
     assert!(state.current(|_| panic!()).job.is_some());
     state.page.fetch_add(1, Ordering::AcqRel);
@@ -241,10 +239,10 @@ fn reload_releases_interrupted_save_without_losing_backups() {
     let mut session = state.current(|paths| evicted.extend_from_slice(paths));
     assert_eq!(evicted, [path]);
     assert!(session.job.is_none());
-    session.job = Some(new_job("Second"));
+    session.job = Some(new_job());
     drop(session);
     let mut job = state.current(|_| panic!()).job.take().unwrap();
-    job.write(path).unwrap();
+    job.write(path, &update("Second")).unwrap();
     assert!(job.finish(false).is_empty());
     assert_eq!(std::fs::read(format!("{path}_original")).unwrap(), original);
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
@@ -252,7 +250,6 @@ fn reload_releases_interrupted_save_without_losing_backups() {
 
 #[tauri::command]
 pub async fn start_metadata_save(
-    update: crate::types::MetadataUpdate,
     app: tauri::AppHandle,
 ) -> Result<String, AppError> {
     let resources = app.path().resource_dir()?;
@@ -264,7 +261,7 @@ pub async fn start_metadata_save(
         if session.job.is_some() {
             return Err(AppError::Internal { message: "Another save is in progress".into() });
         }
-        let job = crate::metadata::MetadataSave::new(update, &resources)
+        let job = crate::metadata::MetadataSave::new(&resources)
             .map_err(|e| AppError::Metadata { path: String::new(), message: e.to_string() })?;
         let id = job.id.clone();
         session.job = Some(job);
@@ -274,6 +271,7 @@ pub async fn start_metadata_save(
 
 #[tauri::command]
 pub async fn write_metadata(
+    update: crate::types::MetadataUpdate,
     id: String,
     path: String,
     app: tauri::AppHandle,
@@ -282,7 +280,7 @@ pub async fn write_metadata(
         let state = app.state::<MetadataSaveState>();
         let mut session = state.current(|paths| evict_cache_for(&app, paths));
         let job = session.job.as_mut().filter(|j| j.id == id).ok_or(AppError::Cancelled)?;
-        job.write(&path).map_err(|e| AppError::Metadata { path, message: e.to_string() })
+        job.write(&path, &update).map_err(|e| AppError::Metadata { path, message: e.to_string() })
     }).await?
 }
 

@@ -493,7 +493,11 @@ async function saveBatch() {
   batchGpsCombinedError.value = null
 
   let lat = null, lon = null
-  if (batchGpsCombinedRaw.value.trim()) {
+  // The displayed DMS string rounds seconds. Leave the original coordinates
+  // untouched when editing another field.
+  const gps = batchAgg.value.gps
+  const initialGps = gps.lat != null ? formatBatchGps(gps.lat, gps.lon) : ''
+  if (batchGpsCombinedRaw.value.trim() && batchGpsCombinedRaw.value !== initialGps) {
     const parsed = parseCombinedGps(batchGpsCombinedRaw.value)
     if (!parsed) { batchGpsCombinedError.value = 'Invalid coordinates'; return }
     lat = parsed.lat

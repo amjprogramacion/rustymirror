@@ -46,10 +46,9 @@ import { askToStop } from '../utils/metadataSave'
 const props = defineProps({ progress: { type: Object, required: true } })
 const dialog = ref(null)
 onMounted(() => dialog.value.showModal())
-// Count completed operations, not elapsed time. Each file is written then re-read.
 const percent = computed(() => {
-  const { refreshing, processed, total } = props.progress
-  return (refreshing ? 50 : 0) + Math.floor(50 * processed / Math.max(1, total))
+  const { processed, total } = props.progress
+  return total > 0 ? Math.floor(100 * processed / total) : 0
 })
 </script>
 
