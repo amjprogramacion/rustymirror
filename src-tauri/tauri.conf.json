@@ -1,6 +1,6 @@
 {
   "productName": "RustyMirror",
-  "version": "1.6.7",
+  "version": "1.6.8",
   "identifier": "RustyMirror",
   "build": {
     "beforeDevCommand": "npm run dev",
