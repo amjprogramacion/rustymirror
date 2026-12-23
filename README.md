@@ -26,7 +26,7 @@ The cards, date sort, and date filters use the capture date when available, then
 
 ### File organizer
 
-Rename files in place or move them into an output folder using filename and folder templates. The default filename template is `{type}_{date}_{time}_{4hex_uid}`, which produces names such as `IMG_20240216_142053_A1B2.jpg`. The default folder template is `{year}/{device}/{month_dir}`.
+Rename files in place or move them into an output folder using filename and folder templates. The default filename template is `{type}_{date}_{time}_{4crypto_uid}`. It adds four random alphanumeric characters, as in `IMG_20240216_142053_AB3X.jpg`. The default folder template is `{year}/{device}/{month_dir}`.
 
 Drag the date sources into your preferred order. By default, the organizer checks embedded metadata, then a recognizable date in the filename, then the file modification time. A configurable fallback year handles files with no usable source. Preview the proposed names and paths before confirming a rename or move. **Preview rewrite date** lets you review changes to embedded date tags as a separate operation.
 

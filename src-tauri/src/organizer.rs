@@ -60,8 +60,10 @@ pub struct OrganizerConfig {
     pub device_aliases: HashMap<String, String>,
 }
 
+const DEFAULT_RENAME_TEMPLATE: &str = "{type}_{date}_{time}_{4crypto_uid}";
+
 fn default_rename_template() -> String {
-    String::from("{type}_{date}_{time}_{4hex_uid}")
+    String::from(DEFAULT_RENAME_TEMPLATE)
 }
 
 fn default_folder_template() -> String {
@@ -583,7 +585,7 @@ fn build_new_filename(kind: &FileKind, date: &str, ext: &str, config: &Organizer
     let type_str  = match kind { FileKind::Image => "IMG", FileKind::Video => "VID" };
 
     let tpl = if config.rename_template.is_empty() {
-        "{type}_{date}_{time}_{4hex_uid}"
+        DEFAULT_RENAME_TEMPLATE
     } else {
         &config.rename_template
     };

@@ -5,6 +5,8 @@ import { listen } from '@tauri-apps/api/event'
 import { useOrganizerHistoryStore } from './organizerHistory'
 import { useMetadataStore } from './metadata'
 
+export const DEFAULT_RENAME_TEMPLATE = '{type}_{date}_{time}_{4crypto_uid}'
+
 export const useOrganizerStore = defineStore('organizer', () => {
   const folders = ref([])
 
@@ -14,7 +16,7 @@ export const useOrganizerStore = defineStore('organizer', () => {
     overrideYear: false,
     yearIfNotDate: 2015,
     outputDirectory: '',
-    renameTemplate: '{type}_{date}_{time}_{4hex_uid}',
+    renameTemplate: DEFAULT_RENAME_TEMPLATE,
     folderTemplate: '{year}/{device}/{month_dir}',
   })
 

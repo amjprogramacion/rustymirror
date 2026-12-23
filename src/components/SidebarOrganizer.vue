@@ -133,7 +133,7 @@
         type="text"
         :value="org.config.renameTemplate"
         @input="org.updateConfig({ renameTemplate: $event.target.value })"
-        placeholder="{type}_{date}_{time}_{4hex_uid}"
+        :placeholder="DEFAULT_RENAME_TEMPLATE"
         spellcheck="false"
         autocomplete="off"
       />
@@ -190,7 +190,7 @@
 
 <script setup>
 import { ref, computed, nextTick } from 'vue'
-import { useOrganizerStore } from '../store/organizer'
+import { DEFAULT_RENAME_TEMPLATE, useOrganizerStore } from '../store/organizer'
 import { useOrganizerHistoryStore } from '../store/organizerHistory'
 import { useFolderPicker } from '../composables/useFolderPicker'
 import { shortPath } from '../utils/formatters'
@@ -369,7 +369,7 @@ function insertTag(token) {
 }
 
 const templatePreview = computed(() => {
-  const tpl = org.config.renameTemplate || '{type}_{date}_{time}_{4hex_uid}'
+  const tpl = org.config.renameTemplate || DEFAULT_RENAME_TEMPLATE
   const withFixed = tpl
     .replace('{type}',   'IMG')
     .replace('{date}',   '20231201')
