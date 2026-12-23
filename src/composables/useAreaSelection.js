@@ -97,6 +97,9 @@ export function useAreaSelection(gridEl, columns, meta, bottomInset) {
     if (rectangle.value || frame) {
       draw(false)
       meta.selected = preview.value
+    } else if (meta.selected.size && !event.ctrlKey && !event.metaKey) {
+      // Only clear on release so starting a selection rectangle keeps its base.
+      meta.clearSelection()
     }
     cancel()
   }

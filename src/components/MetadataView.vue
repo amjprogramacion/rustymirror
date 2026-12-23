@@ -78,7 +78,7 @@
           class="card"
           :class="{ selected: highlighted.has(entry.path), focused: !panel.activePanel?.batch && panel.activePanel?.entry?.path === entry.path && !highlighted.has(entry.path) }"
           :tabindex="0"
-          @click="onCardClick(entry)"
+          @click="onCardClick(entry, $event)"
         >
           <div class="thumb-wrap" :data-path="entry.path">
             <video
@@ -473,9 +473,12 @@ watch(gridEl, (el) => {
 onBeforeUnmount(() => resizeObs?.disconnect())
 
 // ── Card interaction ──────────────────────────────────────────────────────────
-function onCardClick(entry) {
-  if (meta.multiSelect) {
+function onCardClick(entry, event) {
+  const toggle = event.ctrlKey || event.metaKey
+  if (toggle || meta.multiSelect) {
     meta.toggleSelected(entry.path)
+    // Don't let the selection watcher open a single-file editor on Ctrl+click.
+    if (toggle && meta.selectedCount <= 1 && panel.activePanel) panel.closePanel()
   } else {
     if (panel.activePanel?.entry?.path === entry.path) return
     meta.clearSelection()
