@@ -260,6 +260,7 @@ import SaveLocationModal from './SaveLocationModal.vue'
 import SelectChevron from './SelectChevron.vue'
 import '../styles/sidebar-shared.css'
 import { fileExt, fileName, folderPath } from '../utils/formatters'
+import { detailChanges } from '../utils/metadataUpdate'
 import { useGpsEditor } from '../composables/useGpsEditor'
 import PanelSectionFileCamera from './PanelSectionFileCamera.vue'
 import PanelSectionExposure   from './PanelSectionExposure.vue'
@@ -461,9 +462,7 @@ async function save() {
   }
   await store.saveMetadata({
     dateTimeOriginal: edit.value.dateTimeOriginal || null,
-    imageDescription: edit.value.imageDescription || null,
-    artist:           edit.value.artist || null,
-    copyright:        edit.value.copyright || null,
+    ...detailChanges(edit.value, meta.value),
     gpsLatitude:      lat,
     gpsLongitude:     lon,
     deleteGps:        deleteGps || false,

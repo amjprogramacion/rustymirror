@@ -265,6 +265,7 @@ import SaveLocationModal from './SaveLocationModal.vue'
 import SelectChevron from './SelectChevron.vue'
 import '../styles/sidebar-shared.css'
 import { fileExt, fileName, folderPath, isVideo } from '../utils/formatters'
+import { detailChanges } from '../utils/metadataUpdate'
 import { useGpsEditor, parseCombinedGps } from '../composables/useGpsEditor'
 import PanelSectionFileCamera from './PanelSectionFileCamera.vue'
 import PanelSectionExposure   from './PanelSectionExposure.vue'
@@ -522,9 +523,7 @@ async function saveBatch() {
   showNotification('saving', 'Saving changes…', 0)
   const error = await store.saveBatchMetadata({
     dateTimeOriginal: batchEdit.value.dateTimeOriginal || null,
-    imageDescription: batchEdit.value.imageDescription || null,
-    artist:           batchEdit.value.artist           || null,
-    copyright:        batchEdit.value.copyright        || null,
+    ...detailChanges(batchEdit.value, batchAgg.value),
     gpsLatitude:      lat,
     gpsLongitude:     lon,
     deleteGps:        batchGpsDelete.value,
@@ -693,9 +692,7 @@ async function save() {
   showNotification('saving', 'Saving changes…', 0)
   const error = await store.saveMetadata({
     dateTimeOriginal: edit.value.dateTimeOriginal || null,
-    imageDescription: edit.value.imageDescription || null,
-    artist:           edit.value.artist || null,
-    copyright:        edit.value.copyright || null,
+    ...detailChanges(edit.value, meta.value),
     gpsLatitude:      lat,
     gpsLongitude:     lon,
     deleteGps:        deleteGps || false,

@@ -82,3 +82,36 @@
   color: var(--text-muted);
   font-style: italic;
 }
+
+.ps-field-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--border-radius-sm);
+  color: var(--text-muted);
+  cursor: pointer;
+  transition: color var(--transition), border-color var(--transition), background var(--transition);
+}
+
+.ps-field-btn:hover,
+.ps-field-btn.active {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+  border-color: var(--border-color);
+}
+
+.ps-field-btn--remove:hover:not(:disabled) {
+  color: var(--color-danger, #e05050);
+  background: var(--bg-hover);
+  border-color: var(--color-danger, #e05050);
+}
+
+.ps-field-btn:disabled {
+  opacity: 0.3;
+  cursor: default;
+}
